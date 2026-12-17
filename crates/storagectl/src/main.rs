@@ -14,7 +14,9 @@ use storage_core::analyzer::{
     compute_extensions, query_entries, AnalyzeExtReport, AnalyzeListReport, AnalyzeQuery,
     AnalyzeSort, EntryTypeFilter, ScanOptions,
 };
-use storage_core::apps::{filter_apps, sort_apps, AppFilterMode, AppSortMode};
+use storage_core::apps::{
+    filter_apps, is_protected_package, sort_apps, AppFilterMode, AppSortMode,
+};
 use storage_core::btrfs::parse_human_or_bytes;
 use storage_core::error::{Result, StorageError};
 use storage_core::model::{format_bytes_iec, CleanupTargetKind};
@@ -909,6 +911,16 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 keep_data,
                 yes,
             } => {
+                let pkg_token = name_or_id
+                    .trim()
+                    .strip_prefix("pacman:")
+                    .or_else(|| name_or_id.trim().strip_prefix("aur:"))
+                    .unwrap_or(name_or_id.trim());
+                if is_protected_package(pkg_token) {
+                    return Err(StorageError::GuardrailBlocked(format!(
+                        "refusing to uninstall protected core package `{pkg_token}`"
+                    )));
+                }
                 let apps = client::fetch_installed_apps().await?;
                 let app = client::find_installed_app(&apps, &name_or_id)?;
                 confirm_cli_action(

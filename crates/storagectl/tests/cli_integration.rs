@@ -186,7 +186,17 @@ fn analyze_json_and_top_files_and_by_ext() {
 
 #[test]
 fn app_list_json_and_protected_remove_guardrail() {
+    let xdg_dir = tempfile::tempdir().expect("temp xdg dir");
+    let apps_dir = xdg_dir.path().join("applications");
+    std::fs::create_dir_all(&apps_dir).expect("create applications dir");
+    std::fs::write(
+        apps_dir.join("foldblock-ci-test.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foldblock CI Test\nExec=/usr/bin/true\n",
+    )
+    .expect("write dummy desktop entry");
+
     let out = Command::new(bin())
+        .env("XDG_DATA_HOME", xdg_dir.path())
         .args(["app", "list", "--all", "--json"])
         .output()
         .expect("run app list --all --json");
@@ -198,13 +208,31 @@ fn app_list_json_and_protected_remove_guardrail() {
     let val: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(val["schema_version"], 1);
     let arr = val["data"].as_array().expect("data array");
-    assert!(!arr.is_empty());
+    assert!(
+        !arr.is_empty(),
+        "expected seeded local desktop entry in app list"
+    );
+    assert!(arr.iter().any(|a| a["name"] == "Foldblock CI Test"));
+
+    let has_pacman = std::path::Path::new("/var/lib/pacman/local").is_dir();
+    if has_pacman {
+        assert!(
+            arr.iter()
+                .any(|a| a["source"] == "pacman_repo" || a["source"] == "aur_foreign"),
+            "expected installed Arch packages when /var/lib/pacman/local is present"
+        );
+    }
 
     let rm_out = Command::new(bin())
         .args(["app", "remove", "systemd", "--yes", "--json"])
         .output()
         .expect("run app remove systemd");
-    assert_eq!(rm_out.status.code(), Some(4));
+    assert_eq!(
+        rm_out.status.code(),
+        Some(4),
+        "stderr: {}",
+        String::from_utf8_lossy(&rm_out.stderr)
+    );
     let err_val: Value = serde_json::from_slice(&rm_out.stderr).expect("json error on stderr");
     assert_eq!(err_val["error"]["code"], "GUARDRAIL_BLOCKED");
 }
