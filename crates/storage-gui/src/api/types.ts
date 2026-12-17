@@ -260,6 +260,13 @@ export interface AnalyzeProgressEvent {
   percent: number | null;
 }
 
+export interface PolkitAuthPromptEvent {
+  request_id: number;
+  title: string;
+  message: string;
+  prompt: string;
+}
+
 export type AppSourceKind = "pacman_repo" | "aur_foreign" | "flatpak" | "local_desktop";
 export type AppPathKind =
   | "cache"

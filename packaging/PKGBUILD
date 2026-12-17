@@ -93,6 +93,8 @@ package_foldblock() {
   pkgdesc="Material 3 Expressive storage analyzer and disk manager GUI"
   depends=('foldblock-cli' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
   optdepends=(
+    'hyprpolkitagent: Native Polkit authentication prompt on Hyprland/Wayland'
+    'polkit-kde-agent: Native Polkit authentication prompt on KDE/Plasma'
     'matugen: Automatic wallpaper color palette sync'
     'python-pywal: Alternative wallpaper color palette sync'
   )

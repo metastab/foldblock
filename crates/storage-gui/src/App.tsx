@@ -2,7 +2,12 @@ import { MotionConfig } from "framer-motion";
 import { AlertCircle, CheckCircle2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api/tauri";
-import type { OverviewSnapshot, QueuedCleanupArtifact } from "./api/types";
+import type {
+  OverviewSnapshot,
+  PolkitAuthPromptEvent,
+  QueuedCleanupArtifact,
+} from "./api/types";
+import { PolkitAuthModal } from "./components/common/PolkitAuthModal";
 import { NavRail, type NavTabId } from "./components/layout/NavRail";
 import { ThemeModal } from "./components/layout/ThemeModal";
 import { TopSearchBar } from "./components/layout/TopSearchBar";
@@ -68,6 +73,7 @@ export function App() {
   const [queuedArtifacts, setQueuedArtifacts] = useState<QueuedCleanupArtifact[]>([]);
   const [analyzerRequestedPath, setAnalyzerRequestedPath] = useState<string | null>(null);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [polkitPrompt, setPolkitPrompt] = useState<PolkitAuthPromptEvent | null>(null);
   const [prefs, setPrefs] = useState<ThemePreferences>(() => loadThemePreferences());
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -169,6 +175,29 @@ export function App() {
   }, [notify]);
 
   useEffect(() => {
+    let unlistenPrompt: (() => void) | undefined;
+    let unlistenClosed: (() => void) | undefined;
+    void api
+      .onPolkitAuthPrompt((ev) => setPolkitPrompt(ev))
+      .then((fn) => {
+        unlistenPrompt = fn;
+      });
+    void api
+      .onPolkitAuthClosed((closedId) =>
+        setPolkitPrompt((cur) =>
+          cur && (closedId === 0 || cur.request_id === closedId) ? null : cur,
+        ),
+      )
+      .then((fn) => {
+        unlistenClosed = fn;
+      });
+    return () => {
+      unlistenPrompt?.();
+      unlistenClosed?.();
+    };
+  }, []);
+
+  useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
 
@@ -195,6 +224,9 @@ export function App() {
       }
 
       if (e.key === "Escape") {
+        if (polkitPrompt) {
+          return;
+        }
         if (themeOpen) {
           setThemeOpen(false);
         } else if (document.activeElement === searchInputRef.current && searchQuery) {
@@ -208,7 +240,7 @@ export function App() {
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
-      if (inInput || themeOpen || e.ctrlKey || e.metaKey || e.altKey) {
+      if (inInput || themeOpen || polkitPrompt !== null || e.ctrlKey || e.metaKey || e.altKey) {
         return;
       }
 
@@ -439,6 +471,14 @@ export function App() {
             prefs={prefs}
             onUpdatePrefs={setPrefs}
             onClose={() => setThemeOpen(false)}
+          />
+
+          <PolkitAuthModal
+            prompt={polkitPrompt}
+            onSubmit={async (requestId, password) => {
+              await api.submitPolkitAuth(requestId, password);
+              setPolkitPrompt((cur) => (cur?.request_id === requestId ? null : cur));
+            }}
           />
 
           {/* Floating Tonal Snackbar Notification with Optional Undo/Action */}

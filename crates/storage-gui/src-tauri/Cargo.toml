@@ -13,6 +13,7 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
+libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 storage-core.workspace = true

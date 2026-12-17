@@ -11,6 +11,7 @@ import type {
   InstalledApp,
   OpenWithResponse,
   OverviewSnapshot,
+  PolkitAuthPromptEvent,
   ScanOptionsDto,
   ScanReport,
   SmartHealth,
@@ -68,11 +69,17 @@ export const api = {
     invoke<string>("app_action", { action, pkg }),
   readSystemThemeSeed: () => invoke<string | null>("read_system_theme_seed"),
   readSystemThemeInfo: () => invoke<ThemeSeedInfo | null>("read_system_theme_info"),
+  submitPolkitAuth: (requestId: number, password: string | null) =>
+    invoke<boolean>("submit_polkit_auth", { requestId, password }),
 
   onAnalyzeProgress: (cb: (ev: AnalyzeProgressEvent) => void): Promise<UnlistenFn> =>
     listen<AnalyzeProgressEvent>("analyze-progress", (e) => cb(e.payload)),
   onCleanupProgress: (cb: (ev: CleanupProgressEvent) => void): Promise<UnlistenFn> =>
     listen<CleanupProgressEvent>("cleanup-progress", (e) => cb(e.payload)),
+  onPolkitAuthPrompt: (cb: (ev: PolkitAuthPromptEvent) => void): Promise<UnlistenFn> =>
+    listen<PolkitAuthPromptEvent>("polkit-auth-prompt", (e) => cb(e.payload)),
+  onPolkitAuthClosed: (cb: (requestId: number) => void): Promise<UnlistenFn> =>
+    listen<number>("polkit-auth-closed", (e) => cb(e.payload)),
 };
 
 export function formatBytesIec(bytes: number): string {

@@ -2,6 +2,7 @@
 
 mod commands;
 mod desktop;
+mod polkit_agent;
 
 use commands::GuiState;
 
@@ -34,6 +35,7 @@ fn main() {
             commands::app_action,
             commands::read_system_theme_seed,
             commands::read_system_theme_info,
+            commands::submit_polkit_auth,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Foldblock");

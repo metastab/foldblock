@@ -11,6 +11,9 @@ use crate::desktop::{
     open_path_with_desktop_app, open_terminal_at_path, read_entry_metadata,
     reveal_path_in_file_manager, EntryMetadataDto, OpenWithResponse,
 };
+use crate::polkit_agent::{
+    ensure_desktop_polkit_agent, use_external_polkit_agent, PkttyAgentGuard, PolkitAuthBroker,
+};
 use storage_core::analyzer::{
     delete_analyzer_path_checked, is_protected_analyzer_path, scan_path_with_progress, ScanOptions,
     ScanProgressCounters, ScanReport,
@@ -45,6 +48,16 @@ use zbus::Connection;
 pub struct GuiState {
     pub cleanup_plans: Mutex<HashMap<String, ActionPlan>>,
     pub analyze_cache: Mutex<HashMap<String, ScanReport>>,
+    pub polkit_broker: Arc<PolkitAuthBroker>,
+}
+
+#[tauri::command]
+pub async fn submit_polkit_auth(
+    state: State<'_, GuiState>,
+    request_id: u64,
+    password: Option<String>,
+) -> Result<bool, String> {
+    Ok(state.polkit_broker.submit(request_id, password).await)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -363,45 +376,149 @@ fn resolve_block_device_for_pkexec(device_or_uuid: &str) -> Result<PathBuf, Stri
     Ok(canonical)
 }
 
+async fn run_with_polkit_guard<T, F, Fut>(
+    app: &AppHandle,
+    broker: &Arc<PolkitAuthBroker>,
+    mut make_call: F,
+) -> Result<HelperOutcome<T>, String>
+where
+    F: FnMut(zbus::Proxy<'static>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, zbus::Error>>,
+{
+    let mut _guard = if use_external_polkit_agent() {
+        None
+    } else {
+        match PkttyAgentGuard::start(app, broker.clone()) {
+            Ok(g) => Some(g),
+            Err(_) => {
+                if !ensure_desktop_polkit_agent().await {
+                    return Ok(HelperOutcome::FallbackPkexec);
+                }
+                None
+            }
+        }
+    };
+
+    let Some(proxy) = connect_helper_optional().await? else {
+        return Ok(HelperOutcome::FallbackPkexec);
+    };
+
+    match make_call(proxy.clone()).await {
+        Ok(val) => Ok(HelperOutcome::Ok(val)),
+        Err(err) if is_helper_unavailable_dbus_error(&err) => Ok(HelperOutcome::FallbackPkexec),
+        Err(zbus::Error::MethodError(ref name, _, _))
+            if name.as_str() == "org.storagemgr.Error.NoPolkitAgent" =>
+        {
+            if _guard.is_none() {
+                if let Ok(g) = PkttyAgentGuard::start(app, broker.clone()) {
+                    _guard = Some(g);
+                    match make_call(proxy).await {
+                        Ok(res) => return Ok(HelperOutcome::Ok(res)),
+                        Err(e)
+                            if is_helper_unavailable_dbus_error(&e)
+                                || matches!(
+                                    &e,
+                                    zbus::Error::MethodError(n, _, _)
+                                        if n.as_str() == "org.storagemgr.Error.NoPolkitAgent"
+                                ) =>
+                        {
+                            return Ok(HelperOutcome::FallbackPkexec);
+                        }
+                        Err(e) => return Err(format_dbus_error(e)),
+                    }
+                }
+            }
+            // If D-Bus subject matching still lacks an agent, fall back to controlling-PTY pkexec.
+            Ok(HelperOutcome::FallbackPkexec)
+        }
+        Err(err) => Err(format_dbus_error(err)),
+    }
+}
+
 async fn run_pkexec_allowlisted(
+    app: &AppHandle,
+    broker: &Arc<PolkitAuthBroker>,
     host_bin: &Path,
     args: &[&str],
 ) -> Result<std::process::Output, String> {
     let pkexec = resolve_host_binary(&["/usr/bin/pkexec", "/bin/pkexec"]).ok_or_else(|| {
         "Privilege escalation tool `pkexec` (polkit) was not found on this host.".to_string()
     })?;
-    let out = tokio::process::Command::new(pkexec)
+
+    if use_external_polkit_agent() {
+        let out = tokio::process::Command::new(&pkexec)
+            .arg(host_bin)
+            .args(args)
+            .output()
+            .await
+            .map_err(|e| format!("Failed to run pkexec {}: {e}", host_bin.display()))?;
+
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if out.stdout.is_empty() && out.status.code() == Some(126) {
+            return Err("Authentication cancelled by user.".to_string());
+        }
+        if out.stdout.is_empty() && out.status.code() == Some(127) {
+            let lower = stderr.to_ascii_lowercase();
+            let missing_agent = lower.contains("no authentication agent")
+                || lower.contains("cannot get controlling terminal");
+            if !missing_agent {
+                return Err(if stderr.is_empty() {
+                    "Polkit authorization failed (check password or permissions).".to_string()
+                } else {
+                    format!("Polkit authorization failed: {stderr}")
+                });
+            }
+        } else {
+            return Ok(out);
+        }
+    }
+
+    // Run UID-matched `pkttyagent` (rather than pkexec's SUID-0 internal agent, which
+    // triggers `No session for cookie` under socket-activated polkit-agent-helper).
+    let guard = PkttyAgentGuard::start(app, broker.clone())?;
+    let out = tokio::process::Command::new(&pkexec)
+        .arg("--disable-internal-agent")
         .arg(host_bin)
         .args(args)
         .output()
         .await
         .map_err(|e| format!("Failed to run pkexec {}: {e}", host_bin.display()))?;
 
-    if out.stdout.is_empty() {
-        match out.status.code() {
-            Some(126) => return Err("Authentication cancelled by user.".to_string()),
-            Some(127) => {
-                return Err(
-                    "Polkit authorization failed or no authentication agent is running."
-                        .to_string(),
-                )
-            }
-            _ => {}
-        }
+    let cancelled = guard.was_cancelled();
+    drop(guard);
+
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.stdout.is_empty() && (cancelled || out.status.code() == Some(126)) {
+        return Err("Authentication cancelled by user.".to_string());
     }
+    if out.stdout.is_empty() && out.status.code() == Some(127) {
+        return Err(if stderr.is_empty() {
+            "Polkit authorization failed (incorrect password or account locked).".to_string()
+        } else {
+            format!("Polkit authorization failed: {stderr}")
+        });
+    }
+
     Ok(out)
 }
 
 #[tauri::command]
-pub async fn read_device_smart(device_or_uuid: String) -> Result<SmartHealth, String> {
-    let outcome = match connect_helper_optional().await? {
-        Some(proxy) => classify_helper_call(
+pub async fn read_device_smart(
+    app: AppHandle,
+    state: State<'_, GuiState>,
+    device_or_uuid: String,
+) -> Result<SmartHealth, String> {
+    let broker = state.polkit_broker.clone();
+    let dev_arg = device_or_uuid.clone();
+    let outcome = run_with_polkit_guard(&app, &broker, move |proxy| {
+        let target = dev_arg.clone();
+        async move {
             proxy
-                .call::<_, _, String>("ReadSmart", &(device_or_uuid.clone(), true))
-                .await,
-        )?,
-        None => HelperOutcome::FallbackPkexec,
-    };
+                .call::<_, _, String>("ReadSmart", &(target, true))
+                .await
+        }
+    })
+    .await?;
 
     match outcome {
         HelperOutcome::Ok(json) => {
@@ -418,7 +535,9 @@ pub async fn read_device_smart(device_or_uuid: String) -> Result<SmartHealth, St
                     })?;
             let dev_path = resolve_block_device_for_pkexec(&device_or_uuid)?;
             let dev_str = dev_path.to_string_lossy().into_owned();
-            let out = run_pkexec_allowlisted(&smartctl, &["-j", "-H", "-A", &dev_str]).await?;
+            let out =
+                run_pkexec_allowlisted(&app, &broker, &smartctl, &["-j", "-H", "-A", &dev_str])
+                    .await?;
             let stdout = String::from_utf8_lossy(&out.stdout);
             if stdout.trim().is_empty() {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -435,10 +554,18 @@ pub async fn read_device_smart(device_or_uuid: String) -> Result<SmartHealth, St
 
 #[tauri::command]
 pub async fn device_action(
+    app: AppHandle,
+    state: State<'_, GuiState>,
     action: String,
     target: String,
     passphrase: Option<String>,
 ) -> Result<String, String> {
+    let _udisks_polkit_guard = if use_external_polkit_agent() {
+        None
+    } else {
+        PkttyAgentGuard::start(&app, state.polkit_broker.clone()).ok()
+    };
+
     let conn = Connection::system()
         .await
         .map_err(|e| format!("System D-Bus error: {e}"))?;
@@ -779,65 +906,76 @@ fn verify_active_btrfs_mount(mount: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn btrfs_action(
+    app: AppHandle,
+    state: State<'_, GuiState>,
     action: String,
     mount: String,
     dusage: Option<u8>,
     description: Option<String>,
     snap_id: Option<u64>,
 ) -> Result<String, String> {
-    let maybe_proxy = connect_helper_optional().await?;
-    if let Some(proxy) = maybe_proxy {
-        let helper_res = match action.as_str() {
-            "scrub_start" => proxy
-                .call::<_, _, OwnedObjectPath>(
-                    "StartBtrfsJob",
-                    &("scrub", mount.clone(), 0u8, true),
-                )
-                .await
-                .map(|job| format!("Started scrub job: {job}")),
-            "balance_start" => proxy
-                .call::<_, _, OwnedObjectPath>(
-                    "StartBtrfsJob",
-                    &("balance", mount.clone(), dusage.unwrap_or(50), true),
-                )
-                .await
-                .map(|job| format!("Started balance job: {job}")),
-            "scrub_cancel" => {
-                proxy
-                    .call("CancelBtrfsOp", &("scrub", mount.clone(), true))
+    if !matches!(
+        action.as_str(),
+        "scrub_start"
+            | "balance_start"
+            | "scrub_cancel"
+            | "balance_cancel"
+            | "snap_create"
+            | "snap_delete"
+    ) {
+        return Err(format!("Unknown Btrfs action `{action}`"));
+    }
+
+    let broker = state.polkit_broker.clone();
+    let act_c = action.clone();
+    let mount_c = mount.clone();
+    let desc_c = description.clone();
+
+    let outcome = run_with_polkit_guard(&app, &broker, move |proxy| {
+        let act = act_c.clone();
+        let mnt = mount_c.clone();
+        let desc = desc_c.clone();
+        async move {
+            match act.as_str() {
+                "scrub_start" => proxy
+                    .call::<_, _, OwnedObjectPath>("StartBtrfsJob", &("scrub", mnt, 0u8, true))
                     .await
-            }
-            "balance_cancel" => {
-                proxy
-                    .call("CancelBtrfsOp", &("balance", mount.clone(), true))
-                    .await
-            }
-            "snap_create" => {
-                proxy
-                    .call(
-                        "CreateSnapshot",
-                        &(
-                            "root",
-                            description
-                                .clone()
-                                .unwrap_or_else(|| "Foldblock manual snapshot".to_string()),
-                            true,
-                        ),
+                    .map(|job| format!("Started scrub job: {job}")),
+                "balance_start" => proxy
+                    .call::<_, _, OwnedObjectPath>(
+                        "StartBtrfsJob",
+                        &("balance", mnt, dusage.unwrap_or(50), true),
                     )
                     .await
+                    .map(|job| format!("Started balance job: {job}")),
+                "scrub_cancel" => proxy.call("CancelBtrfsOp", &("scrub", mnt, true)).await,
+                "balance_cancel" => proxy.call("CancelBtrfsOp", &("balance", mnt, true)).await,
+                "snap_create" => {
+                    proxy
+                        .call(
+                            "CreateSnapshot",
+                            &(
+                                "root",
+                                desc.unwrap_or_else(|| "Foldblock manual snapshot".to_string()),
+                                true,
+                            ),
+                        )
+                        .await
+                }
+                "snap_delete" => {
+                    let id = snap_id.unwrap_or(0);
+                    proxy
+                        .call("DeleteSnapshot", &("root", id, false, true))
+                        .await
+                }
+                _ => unreachable!(),
             }
-            "snap_delete" => {
-                let id = snap_id.ok_or_else(|| "Missing snapshot id".to_string())?;
-                proxy
-                    .call("DeleteSnapshot", &("root", id, false, true))
-                    .await
-            }
-            other => return Err(format!("Unknown Btrfs action `{other}`")),
-        };
-        match classify_helper_call(helper_res)? {
-            HelperOutcome::Ok(msg) => return Ok(msg),
-            HelperOutcome::FallbackPkexec => {}
         }
+    })
+    .await?;
+
+    if let HelperOutcome::Ok(msg) = outcome {
+        return Ok(msg);
     }
 
     match action.as_str() {
@@ -860,7 +998,7 @@ pub async fn btrfs_action(
                 "balance_start" => vec!["balance", "start", &dusage_flag, &canon_mount],
                 _ => vec!["balance", "cancel", &canon_mount],
             };
-            let out = run_pkexec_allowlisted(&btrfs_bin, &args).await?;
+            let out = run_pkexec_allowlisted(&app, &broker, &btrfs_bin, &args).await?;
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 return Err(if stderr.is_empty() {
@@ -890,6 +1028,8 @@ pub async fn btrfs_action(
             }
             let out = if action == "snap_create" {
                 run_pkexec_allowlisted(
+                    &app,
+                    &broker,
                     &snapper_bin,
                     &[
                         "-c",
@@ -907,7 +1047,13 @@ pub async fn btrfs_action(
                     return Err("Guardrail blocked deleting snapshot 0".to_string());
                 }
                 let id_str = id.to_string();
-                run_pkexec_allowlisted(&snapper_bin, &["-c", "root", "delete", &id_str]).await?
+                run_pkexec_allowlisted(
+                    &app,
+                    &broker,
+                    &snapper_bin,
+                    &["-c", "root", "delete", &id_str],
+                )
+                .await?
             };
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1023,18 +1169,19 @@ pub async fn execute_cleanup(
                 current_item: Some("storaged-helper".to_string()),
             },
         );
+        let broker = state.polkit_broker.clone();
         let plan_json = serde_json::to_string(&exec_plan).map_err(|e| e.to_string())?;
-        let outcome = match connect_helper_optional().await? {
-            Some(proxy) => classify_helper_call(
+        let digest = exec_plan.plan_digest.clone();
+        let outcome = run_with_polkit_guard(&app, &broker, move |proxy| {
+            let pj = plan_json.clone();
+            let dg = digest.clone();
+            async move {
                 proxy
-                    .call::<_, _, String>(
-                        "ExecutePlan",
-                        &(plan_json, exec_plan.plan_digest.clone(), true),
-                    )
-                    .await,
-            )?,
-            None => HelperOutcome::FallbackPkexec,
-        };
+                    .call::<_, _, String>("ExecutePlan", &(pj, dg, true))
+                    .await
+            }
+        })
+        .await?;
 
         match outcome {
             HelperOutcome::Ok(res_json) => {
@@ -1061,7 +1208,8 @@ pub async fn execute_cleanup(
                                 .unwrap_or(exec_plan.keep_versions)
                                 .min(50);
                             let arg = format!("-rk{keep}");
-                            let out = run_pkexec_allowlisted(&paccache, &[&arg]).await?;
+                            let out =
+                                run_pkexec_allowlisted(&app, &broker, &paccache, &[&arg]).await?;
                             if !out.status.success() {
                                 let stderr =
                                     String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1082,8 +1230,13 @@ pub async fn execute_cleanup(
                                     .ok_or_else(|| {
                                         missing_optional_tool_msg("journalctl", "systemd not found")
                                     })?;
-                            let out =
-                                run_pkexec_allowlisted(&journalctl, &["--vacuum-size=64M"]).await?;
+                            let out = run_pkexec_allowlisted(
+                                &app,
+                                &broker,
+                                &journalctl,
+                                &["--vacuum-size=64M"],
+                            )
+                            .await?;
                             if !out.status.success() {
                                 let stderr =
                                     String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1352,7 +1505,12 @@ pub async fn list_apps(scope: String) -> Result<Vec<InstalledApp>, String> {
 }
 
 #[tauri::command]
-pub async fn app_action(action: String, pkg: String) -> Result<String, String> {
+pub async fn app_action(
+    app_handle: AppHandle,
+    state: State<'_, GuiState>,
+    action: String,
+    pkg: String,
+) -> Result<String, String> {
     let apps = tokio::task::spawn_blocking(|| {
         let env = AppDiscoveryEnv::from_process_env();
         discover_installed_apps(&env)
@@ -1410,17 +1568,17 @@ pub async fn app_action(action: String, pkg: String) -> Result<String, String> {
                 AppSourceKind::PacmanRepo | AppSourceKind::AurForeign => {
                     if let Some(ref pkg_name) = app.package_name {
                         validate_pacman_package_name(pkg_name).map_err(|e| e.to_string())?;
-                        let outcome = match connect_helper_optional().await? {
-                            Some(proxy) => classify_helper_call(
+                        let broker = state.polkit_broker.clone();
+                        let pkg_c = pkg_name.clone();
+                        let outcome = run_with_polkit_guard(&app_handle, &broker, move |proxy| {
+                            let target = pkg_c.clone();
+                            async move {
                                 proxy
-                                    .call::<_, _, String>(
-                                        "RemovePackage",
-                                        &(pkg_name.clone(), true),
-                                    )
-                                    .await,
-                            )?,
-                            None => HelperOutcome::FallbackPkexec,
-                        };
+                                    .call::<_, _, String>("RemovePackage", &(target, true))
+                                    .await
+                            }
+                        })
+                        .await?;
 
                         let msg = match outcome {
                             HelperOutcome::Ok(m) => m,
@@ -1433,6 +1591,8 @@ pub async fn app_action(action: String, pkg: String) -> Result<String, String> {
                                         )
                                     })?;
                                 let out = run_pkexec_allowlisted(
+                                    &app_handle,
+                                    &broker,
                                     &pacman_bin,
                                     &["-Rns", "--noconfirm", "--", pkg_name],
                                 )
