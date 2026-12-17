@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <clipPath id="strata-squircle">
+      <rect x="2" y="2" width="28" height="28" rx="9.5" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#strata-squircle)">
+    <rect x="2" y="2" width="12.5" height="28" rx="3" fill="#ABC7FF" />
+    <rect x="17" y="2" width="13" height="12.75" rx="3" fill="#DDBCE0" />
+    <rect x="17" y="17.25" width="13" height="12.75" rx="3" fill="#D7E2FF" />
+  </g>
+</svg>

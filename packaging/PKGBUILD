@@ -1,23 +1,13 @@
-# Maintainer: storagectl contributors
-pkgname=storagemgr
+# Maintainer: Foldblock contributors
+pkgbase=foldblock
+pkgname=('foldblock-cli' 'foldblock')
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Privilege-separated storage manager for Arch/CachyOS and Hyprland"
+pkgdesc="Privilege-separated storage analyzer, CLI/TUI, and Material 3 GUI for Arch/CachyOS and Hyprland"
 arch=('x86_64' 'aarch64')
-url="https://example.invalid/storage-mgr"
+url="https://example.invalid/foldblock"
 license=('MIT' 'Apache-2.0')
-depends=('dbus' 'polkit' 'udisks2' 'util-linux' 'systemd-libs')
-optdepends=(
-  'btrfs-progs: Btrfs subvolume, usage, scrub, and balance management'
-  'snapper: Snapper snapshot management'
-  'smartmontools: SMART and NVMe drive telemetry'
-  'pacman-contrib: paccache dry-run and pruning support'
-  'compsize: Btrfs compression ratio inspection'
-  'hyprpolkitagent: Hyprland Polkit authentication agent'
-  'jq: required by example Hyprland picker script'
-  'wofi: Wayland launcher for example Hyprland picker script'
-)
-makedepends=('cargo')
+makedepends=('rust' 'nodejs' 'npm' 'pkgconf' 'webkit2gtk-4.1' 'gtk3')
 source=()
 sha256sums=()
 
@@ -25,25 +15,55 @@ build() {
   cd "$startdir/.."
   export PATH="$HOME/.cargo/bin:$PATH"
   export RUSTUP_TOOLCHAIN=stable
-  cargo build --release --locked
+  export CARGO_TARGET_DIR=target
+
+  cargo build --release --locked -p storagectl -p storaged-user -p storaged-helper
+
+  (
+    cd crates/storage-gui
+    npm ci
+    npm run build
+  )
+  cargo build --release --locked -p storage-gui
 }
 
 check() {
   cd "$startdir/.."
   export PATH="$HOME/.cargo/bin:$PATH"
   export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+
   cargo test --workspace --locked
 }
 
-package() {
+package_foldblock-cli() {
+  pkgdesc="Lightweight storage manager CLI, TUI, and daemons for Arch/CachyOS"
+  depends=('udisks2' 'polkit')
+  optdepends=(
+    'btrfs-progs: Btrfs subvolume, usage, scrub, and balance management'
+    'snapper: Snapper snapshot management'
+    'smartmontools: SMART and NVMe drive telemetry'
+    'pacman-contrib: paccache dry-run and pruning support'
+    'compsize: Btrfs compression ratio inspection'
+    'hyprpolkitagent: Hyprland Polkit authentication agent'
+    'jq: required by example Hyprland picker script'
+    'wofi: Wayland launcher for example Hyprland picker script'
+  )
+  provides=('storagemgr')
+  conflicts=('storagemgr')
+  replaces=('storagemgr')
+  install=foldblock-cli.install
+
   cd "$startdir/.."
 
-  # Installed as /usr/bin/storagemgr system-wide to avoid colliding with
-  # /usr/bin/storagectl shipped by systemd >= 262.
-  install -Dm755 "target/release/storagectl" "$pkgdir/usr/bin/storagemgr"
-  ln -s storagemgr "$pkgdir/usr/bin/foldblock-tui"
-  install -Dm755 "target/release/storaged-user" "$pkgdir/usr/lib/storagemgr/storaged-user"
-  install -Dm755 "target/release/storaged-helper" "$pkgdir/usr/lib/storagemgr/storaged-helper"
+  # Installed as /usr/bin/foldblock-cli (with foldblock-tui and storagemgr symlinks)
+  # to avoid colliding with /usr/bin/storagectl shipped by systemd >= 262.
+  install -Dm755 "target/release/storagectl" "$pkgdir/usr/bin/foldblock-cli"
+  ln -s foldblock-cli "$pkgdir/usr/bin/foldblock-tui"
+  ln -s foldblock-cli "$pkgdir/usr/bin/storagemgr"
+
+  install -Dm755 "target/release/storaged-user" "$pkgdir/usr/lib/foldblock/storaged-user"
+  install -Dm755 "target/release/storaged-helper" "$pkgdir/usr/lib/foldblock/storaged-helper"
 
   install -Dm644 "data/dbus/org.storagemgr.Helper1.service" \
     "$pkgdir/usr/share/dbus-1/system-services/org.storagemgr.Helper1.service"
@@ -64,7 +84,32 @@ package() {
   install -dm755 "$pkgdir/usr/share/bash-completion/completions"
   install -dm755 "$pkgdir/usr/share/zsh/site-functions"
   install -dm755 "$pkgdir/usr/share/fish/vendor_completions.d"
-  "$pkgdir/usr/bin/storagemgr" completions bash > "$pkgdir/usr/share/bash-completion/completions/storagemgr"
-  "$pkgdir/usr/bin/storagemgr" completions zsh > "$pkgdir/usr/share/zsh/site-functions/_storagemgr"
-  "$pkgdir/usr/bin/storagemgr" completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/storagemgr.fish"
+  "$pkgdir/usr/bin/foldblock-cli" completions bash > "$pkgdir/usr/share/bash-completion/completions/foldblock-cli"
+  "$pkgdir/usr/bin/foldblock-cli" completions zsh > "$pkgdir/usr/share/zsh/site-functions/_foldblock-cli"
+  "$pkgdir/usr/bin/foldblock-cli" completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/foldblock-cli.fish"
+}
+
+package_foldblock() {
+  pkgdesc="Material 3 Expressive storage analyzer and disk manager GUI"
+  depends=('foldblock-cli' 'webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme')
+  optdepends=(
+    'matugen: Automatic wallpaper color palette sync'
+    'python-pywal: Alternative wallpaper color palette sync'
+  )
+
+  cd "$startdir/.."
+
+  install -Dm755 "target/release/storage-gui" "$pkgdir/usr/bin/foldblock"
+  install -Dm644 "data/desktop/org.foldblock.App.desktop" \
+    "$pkgdir/usr/share/applications/org.foldblock.App.desktop"
+  install -Dm644 "data/icons/hicolor/scalable/apps/org.foldblock.App.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.foldblock.App.svg"
+  install -Dm644 "data/icons/hicolor/128x128/apps/org.foldblock.App.png" \
+    "$pkgdir/usr/share/icons/hicolor/128x128/apps/org.foldblock.App.png"
+  install -Dm644 "data/icons/hicolor/256x256/apps/org.foldblock.App.png" \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/org.foldblock.App.png"
+  install -Dm644 "data/icons/hicolor/512x512/apps/org.foldblock.App.png" \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/org.foldblock.App.png"
+  install -Dm644 "examples/hyprland-gui.conf" \
+    "$pkgdir/usr/share/doc/$pkgname/examples/hyprland-gui.conf"
 }

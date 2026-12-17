@@ -158,6 +158,18 @@ export function BtrfsView({
           )}
         </div>
 
+        {status.note && (
+          <div
+            className="rounded-[20px] px-4 py-3 text-xs leading-relaxed"
+            style={{
+              backgroundColor: "var(--md-sys-color-surface-container)",
+              color: "var(--md-sys-color-on-surface-variant)",
+            }}
+          >
+            {status.note}
+          </div>
+        )}
+
         {/* Allocation + Compsize */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {usage && (

@@ -1,12 +1,12 @@
 [Unit]
-Description=storagemgr unprivileged user telemetry daemon
-Documentation=man:storagectl(1)
+Description=Foldblock unprivileged user telemetry daemon
+Documentation=man:foldblock-cli(1)
 After=dbus.socket
 PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/lib/storagemgr/storaged-user
+ExecStart=/usr/lib/foldblock/storaged-user
 Restart=on-failure
 RestartSec=3s
 

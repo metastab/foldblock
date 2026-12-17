@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +33,7 @@ use storage_core::model::{
     ThresholdConfig,
 };
 use storage_core::mountinfo::{collect_real_mounts, is_system_protected_mount};
+use storage_core::smart::parse_smartctl_json;
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -259,14 +260,177 @@ pub async fn get_device_sysfs(kname: String) -> Result<SysfsDeviceInfo, String> 
     .map_err(|e| e.to_string())
 }
 
+enum HelperOutcome<T> {
+    Ok(T),
+    FallbackPkexec,
+}
+
+fn is_appimage_runtime() -> bool {
+    std::env::var_os("APPIMAGE").is_some()
+}
+
+fn resolve_host_binary(candidates: &[&str]) -> Option<PathBuf> {
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+fn missing_optional_tool_msg(tool: &str, pkg_hint: &str) -> String {
+    format!("Optional host tool `{tool}` is not installed ({pkg_hint}).")
+}
+
+fn is_helper_unavailable_dbus_error(err: &zbus::Error) -> bool {
+    matches!(
+        err,
+        zbus::Error::MethodError(name, _, _)
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                    | "org.freedesktop.DBus.Error.UnknownMethod"
+            )
+    )
+}
+
+fn classify_helper_call<T>(res: Result<T, zbus::Error>) -> Result<HelperOutcome<T>, String> {
+    match res {
+        Ok(val) => Ok(HelperOutcome::Ok(val)),
+        Err(err) if is_helper_unavailable_dbus_error(&err) => Ok(HelperOutcome::FallbackPkexec),
+        Err(err) => Err(format_dbus_error(err)),
+    }
+}
+
+async fn connect_helper_optional() -> Result<Option<zbus::Proxy<'static>>, String> {
+    match helper_proxy().await {
+        Ok(proxy) => Ok(Some(proxy)),
+        Err(err)
+            if err.contains("Helper1 D-Bus proxy error")
+                || err.contains("System D-Bus connection failed") =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn validate_no_forbidden_chars(raw: &str, field: &str) -> Result<(), String> {
+    const FORBIDDEN: &[char] = &[
+        ';', '&', '|', '$', '`', '\n', '\r', '\0', '<', '>', '(', ')', '{', '}', '*', '?', '~',
+        '\'', '"', '\\',
+    ];
+    if raw.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    if raw
+        .chars()
+        .any(|c| FORBIDDEN.contains(&c) || c.is_control())
+    {
+        return Err(format!("{field} contains forbidden characters"));
+    }
+    if Path::new(raw)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!("{field} must not contain '..'"));
+    }
+    Ok(())
+}
+
+fn resolve_block_device_for_pkexec(device_or_uuid: &str) -> Result<PathBuf, String> {
+    validate_no_forbidden_chars(device_or_uuid, "device")?;
+    let candidate = if device_or_uuid.starts_with('/') {
+        PathBuf::from(device_or_uuid)
+    } else if device_or_uuid
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() || c == '-')
+    {
+        PathBuf::from("/dev/disk/by-uuid").join(device_or_uuid)
+    } else if device_or_uuid
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        PathBuf::from("/dev").join(device_or_uuid)
+    } else {
+        return Err(format!("Invalid device specifier `{device_or_uuid}`"));
+    };
+
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|e| format!("Failed to resolve device `{}`: {e}", candidate.display()))?;
+    if !canonical.starts_with("/dev/") {
+        return Err(format!(
+            "Blocked device `{}` outside /dev",
+            canonical.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+async fn run_pkexec_allowlisted(
+    host_bin: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
+    let pkexec = resolve_host_binary(&["/usr/bin/pkexec", "/bin/pkexec"]).ok_or_else(|| {
+        "Privilege escalation tool `pkexec` (polkit) was not found on this host.".to_string()
+    })?;
+    let out = tokio::process::Command::new(pkexec)
+        .arg(host_bin)
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run pkexec {}: {e}", host_bin.display()))?;
+
+    if out.stdout.is_empty() {
+        match out.status.code() {
+            Some(126) => return Err("Authentication cancelled by user.".to_string()),
+            Some(127) => {
+                return Err(
+                    "Polkit authorization failed or no authentication agent is running."
+                        .to_string(),
+                )
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn read_device_smart(device_or_uuid: String) -> Result<SmartHealth, String> {
-    let proxy = helper_proxy().await?;
-    let json: String = proxy
-        .call("ReadSmart", &(device_or_uuid, true))
-        .await
-        .map_err(format_dbus_error)?;
-    serde_json::from_str(&json).map_err(|e| format!("Invalid SMART JSON: {e}"))
+    let outcome = match connect_helper_optional().await? {
+        Some(proxy) => classify_helper_call(
+            proxy
+                .call::<_, _, String>("ReadSmart", &(device_or_uuid.clone(), true))
+                .await,
+        )?,
+        None => HelperOutcome::FallbackPkexec,
+    };
+
+    match outcome {
+        HelperOutcome::Ok(json) => {
+            serde_json::from_str(&json).map_err(|e| format!("Invalid SMART JSON: {e}"))
+        }
+        HelperOutcome::FallbackPkexec => {
+            let smartctl =
+                resolve_host_binary(&["/usr/bin/smartctl", "/usr/sbin/smartctl", "/sbin/smartctl"])
+                    .ok_or_else(|| {
+                        missing_optional_tool_msg(
+                            "smartctl",
+                            "install the `smartmontools` package to inspect SMART health",
+                        )
+                    })?;
+            let dev_path = resolve_block_device_for_pkexec(&device_or_uuid)?;
+            let dev_str = dev_path.to_string_lossy().into_owned();
+            let out = run_pkexec_allowlisted(&smartctl, &["-j", "-H", "-A", &dev_str]).await?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if stdout.trim().is_empty() {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    format!("smartctl returned no telemetry for `{dev_str}`")
+                } else {
+                    stderr
+                });
+            }
+            parse_smartctl_json(&dev_str, &stdout).map_err(|e| e.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -505,8 +669,38 @@ pub async fn get_btrfs_status(mount: Option<String>) -> Result<BtrfsStatus, Stri
         .filter(|m| btrfs_mounts.iter().any(|bm| &bm.mount_point == m))
         .unwrap_or_else(|| btrfs_mounts[0].mount_point.clone());
 
-    let proxy = match helper_proxy().await {
-        Ok(p) => p,
+    let proxy = match connect_helper_optional().await {
+        Ok(Some(p)) => p,
+        Ok(None) | Err(_) => {
+            return Ok(BtrfsStatus {
+                supported: true,
+                btrfs_mounts,
+                selected_mount: Some(selected_mount),
+                summary: None,
+                snapshots: Vec::new(),
+                active_jobs: Vec::new(),
+                note: Some(btrfs_fallback_note()),
+            });
+        }
+    };
+
+    let summary = match classify_helper_call(
+        proxy
+            .call::<_, _, String>("InspectBtrfs", &(selected_mount.clone(), true, true))
+            .await,
+    ) {
+        Ok(HelperOutcome::Ok(json)) => serde_json::from_str::<BtrfsSummary>(&json).ok(),
+        Ok(HelperOutcome::FallbackPkexec) => {
+            return Ok(BtrfsStatus {
+                supported: true,
+                btrfs_mounts,
+                selected_mount: Some(selected_mount),
+                summary: None,
+                snapshots: Vec::new(),
+                active_jobs: Vec::new(),
+                note: Some(btrfs_fallback_note()),
+            });
+        }
         Err(e) => {
             return Ok(BtrfsStatus {
                 supported: true,
@@ -516,24 +710,6 @@ pub async fn get_btrfs_status(mount: Option<String>) -> Result<BtrfsStatus, Stri
                 snapshots: Vec::new(),
                 active_jobs: Vec::new(),
                 note: Some(e),
-            });
-        }
-    };
-
-    let summary = match proxy
-        .call::<_, _, String>("InspectBtrfs", &(selected_mount.clone(), true, true))
-        .await
-    {
-        Ok(json) => serde_json::from_str::<BtrfsSummary>(&json).ok(),
-        Err(e) => {
-            return Ok(BtrfsStatus {
-                supported: true,
-                btrfs_mounts,
-                selected_mount: Some(selected_mount),
-                summary: None,
-                snapshots: Vec::new(),
-                active_jobs: Vec::new(),
-                note: Some(format_dbus_error(e)),
             });
         }
     };
@@ -562,6 +738,45 @@ pub async fn get_btrfs_status(mount: Option<String>) -> Result<BtrfsStatus, Stri
     })
 }
 
+fn btrfs_fallback_note() -> String {
+    if resolve_host_binary(&[
+        "/usr/bin/btrfs",
+        "/bin/btrfs",
+        "/usr/sbin/btrfs",
+        "/sbin/btrfs",
+    ])
+    .is_none()
+    {
+        return missing_optional_tool_msg(
+            "btrfs",
+            "install `btrfs-progs` for Btrfs telemetry and maintenance",
+        );
+    }
+    if is_appimage_runtime() {
+        "Portable AppImage mode: `org.storagemgr.Helper1` is not installed on system D-Bus, so read-only Btrfs subvolume telemetry is unavailable. Scrub/balance and snapshot actions still prompt via `pkexec`, or install `foldblock-cli` for full D-Bus support."
+            .to_string()
+    } else {
+        "Privileged helper `org.storagemgr.Helper1` is not installed on system D-Bus; maintenance actions fall back to `pkexec`."
+            .to_string()
+    }
+}
+
+fn verify_active_btrfs_mount(mount: &str) -> Result<String, String> {
+    validate_no_forbidden_chars(mount, "mount")?;
+    let canon =
+        std::fs::canonicalize(mount).map_err(|e| format!("Invalid mount point `{mount}`: {e}"))?;
+    let canon_str = canon.to_string_lossy().into_owned();
+    let (mounts, _) =
+        collect_real_mounts(&ThresholdConfig::default()).map_err(|e| e.to_string())?;
+    if !mounts
+        .iter()
+        .any(|m| m.mount_point == canon_str && m.capabilities.supports_subvolumes)
+    {
+        return Err(format!("`{canon_str}` is not an active Btrfs mount point"));
+    }
+    Ok(canon_str)
+}
+
 #[tauri::command]
 pub async fn btrfs_action(
     action: String,
@@ -570,50 +785,139 @@ pub async fn btrfs_action(
     description: Option<String>,
     snap_id: Option<u64>,
 ) -> Result<String, String> {
-    let proxy = helper_proxy().await?;
-    match action.as_str() {
-        "scrub_start" => {
-            let job: OwnedObjectPath = proxy
-                .call("StartBtrfsJob", &("scrub", mount, 0u8, true))
-                .await
-                .map_err(format_dbus_error)?;
-            Ok(format!("Started scrub job: {job}"))
-        }
-        "balance_start" => {
-            let job: OwnedObjectPath = proxy
-                .call(
+    let maybe_proxy = connect_helper_optional().await?;
+    if let Some(proxy) = maybe_proxy {
+        let helper_res = match action.as_str() {
+            "scrub_start" => proxy
+                .call::<_, _, OwnedObjectPath>(
                     "StartBtrfsJob",
-                    &("balance", mount, dusage.unwrap_or(50), true),
+                    &("scrub", mount.clone(), 0u8, true),
                 )
                 .await
-                .map_err(format_dbus_error)?;
-            Ok(format!("Started balance job: {job}"))
-        }
-        "scrub_cancel" => proxy
-            .call("CancelBtrfsOp", &("scrub", mount, true))
-            .await
-            .map_err(format_dbus_error),
-        "balance_cancel" => proxy
-            .call("CancelBtrfsOp", &("balance", mount, true))
-            .await
-            .map_err(format_dbus_error),
-        "snap_create" => proxy
-            .call(
-                "CreateSnapshot",
-                &(
-                    "root",
-                    description.unwrap_or_else(|| "storage-gui manual snapshot".to_string()),
-                    true,
-                ),
-            )
-            .await
-            .map_err(format_dbus_error),
-        "snap_delete" => {
-            let id = snap_id.ok_or_else(|| "Missing snapshot id".to_string())?;
-            proxy
-                .call("DeleteSnapshot", &("root", id, false, true))
+                .map(|job| format!("Started scrub job: {job}")),
+            "balance_start" => proxy
+                .call::<_, _, OwnedObjectPath>(
+                    "StartBtrfsJob",
+                    &("balance", mount.clone(), dusage.unwrap_or(50), true),
+                )
                 .await
-                .map_err(format_dbus_error)
+                .map(|job| format!("Started balance job: {job}")),
+            "scrub_cancel" => {
+                proxy
+                    .call("CancelBtrfsOp", &("scrub", mount.clone(), true))
+                    .await
+            }
+            "balance_cancel" => {
+                proxy
+                    .call("CancelBtrfsOp", &("balance", mount.clone(), true))
+                    .await
+            }
+            "snap_create" => {
+                proxy
+                    .call(
+                        "CreateSnapshot",
+                        &(
+                            "root",
+                            description
+                                .clone()
+                                .unwrap_or_else(|| "Foldblock manual snapshot".to_string()),
+                            true,
+                        ),
+                    )
+                    .await
+            }
+            "snap_delete" => {
+                let id = snap_id.ok_or_else(|| "Missing snapshot id".to_string())?;
+                proxy
+                    .call("DeleteSnapshot", &("root", id, false, true))
+                    .await
+            }
+            other => return Err(format!("Unknown Btrfs action `{other}`")),
+        };
+        match classify_helper_call(helper_res)? {
+            HelperOutcome::Ok(msg) => return Ok(msg),
+            HelperOutcome::FallbackPkexec => {}
+        }
+    }
+
+    match action.as_str() {
+        "scrub_start" | "scrub_cancel" | "balance_start" | "balance_cancel" => {
+            let btrfs_bin = resolve_host_binary(&[
+                "/usr/bin/btrfs",
+                "/bin/btrfs",
+                "/usr/sbin/btrfs",
+                "/sbin/btrfs",
+            ])
+            .ok_or_else(|| missing_optional_tool_msg("btrfs", "install `btrfs-progs`"))?;
+            let canon_mount =
+                tokio::task::spawn_blocking(move || verify_active_btrfs_mount(&mount))
+                    .await
+                    .map_err(|e| e.to_string())??;
+            let dusage_flag = format!("-dusage={}", dusage.unwrap_or(50).min(100));
+            let args: Vec<&str> = match action.as_str() {
+                "scrub_start" => vec!["scrub", "start", "-B", &canon_mount],
+                "scrub_cancel" => vec!["scrub", "cancel", &canon_mount],
+                "balance_start" => vec!["balance", "start", &dusage_flag, &canon_mount],
+                _ => vec!["balance", "cancel", &canon_mount],
+            };
+            let out = run_pkexec_allowlisted(&btrfs_bin, &args).await?;
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    format!("btrfs {action} failed on `{canon_mount}`")
+                } else {
+                    stderr
+                });
+            }
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(if stdout.is_empty() {
+                format!("Completed btrfs {action} on {canon_mount}")
+            } else {
+                stdout
+            })
+        }
+        "snap_create" | "snap_delete" => {
+            let snapper_bin = resolve_host_binary(&["/usr/bin/snapper"])
+                .ok_or_else(|| missing_optional_tool_msg("snapper", "install `snapper`"))?;
+            let desc = description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Foldblock manual snapshot")
+                .to_string();
+            if desc.len() > 256 || desc.chars().any(|c| c == '\0' || c.is_control()) {
+                return Err("Invalid snapshot description".to_string());
+            }
+            let out = if action == "snap_create" {
+                run_pkexec_allowlisted(
+                    &snapper_bin,
+                    &[
+                        "-c",
+                        "root",
+                        "create",
+                        "--print-number",
+                        "--description",
+                        &desc,
+                    ],
+                )
+                .await?
+            } else {
+                let id = snap_id.ok_or_else(|| "Missing snapshot id".to_string())?;
+                if id == 0 {
+                    return Err("Guardrail blocked deleting snapshot 0".to_string());
+                }
+                let id_str = id.to_string();
+                run_pkexec_allowlisted(&snapper_bin, &["-c", "root", "delete", &id_str]).await?
+            };
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    format!("snapper {action} failed")
+                } else {
+                    stderr
+                });
+            }
+            Ok(format!("Completed {action} via pkexec"))
         }
         other => Err(format!("Unknown Btrfs action `{other}`")),
     }
@@ -720,20 +1024,85 @@ pub async fn execute_cleanup(
             },
         );
         let plan_json = serde_json::to_string(&exec_plan).map_err(|e| e.to_string())?;
-        let proxy = helper_proxy().await?;
-        let res_json: String = proxy
-            .call(
-                "ExecutePlan",
-                &(plan_json, exec_plan.plan_digest.clone(), true),
-            )
-            .await
-            .map_err(format_dbus_error)?;
-        let root_res: CleanupExecutionResult =
-            serde_json::from_str(&res_json).map_err(|e| e.to_string())?;
-        executed_items += root_res.executed_items;
-        reclaimed_bytes_estimated =
-            reclaimed_bytes_estimated.saturating_add(root_res.reclaimed_bytes_estimated);
-        messages.extend(root_res.messages);
+        let outcome = match connect_helper_optional().await? {
+            Some(proxy) => classify_helper_call(
+                proxy
+                    .call::<_, _, String>(
+                        "ExecutePlan",
+                        &(plan_json, exec_plan.plan_digest.clone(), true),
+                    )
+                    .await,
+            )?,
+            None => HelperOutcome::FallbackPkexec,
+        };
+
+        match outcome {
+            HelperOutcome::Ok(res_json) => {
+                let root_res: CleanupExecutionResult =
+                    serde_json::from_str(&res_json).map_err(|e| e.to_string())?;
+                executed_items += root_res.executed_items;
+                reclaimed_bytes_estimated =
+                    reclaimed_bytes_estimated.saturating_add(root_res.reclaimed_bytes_estimated);
+                messages.extend(root_res.messages);
+            }
+            HelperOutcome::FallbackPkexec => {
+                for item in exec_plan.items.iter().filter(|i| i.requires_root) {
+                    match item.target {
+                        CleanupTargetKind::Pacman => {
+                            let paccache =
+                                resolve_host_binary(&["/usr/bin/paccache"]).ok_or_else(|| {
+                                    missing_optional_tool_msg(
+                                        "paccache",
+                                        "install `pacman-contrib`",
+                                    )
+                                })?;
+                            let keep = item
+                                .keep_versions
+                                .unwrap_or(exec_plan.keep_versions)
+                                .min(50);
+                            let arg = format!("-rk{keep}");
+                            let out = run_pkexec_allowlisted(&paccache, &[&arg]).await?;
+                            if !out.status.success() {
+                                let stderr =
+                                    String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                return Err(if stderr.is_empty() {
+                                    format!("paccache {arg} failed")
+                                } else {
+                                    stderr
+                                });
+                            }
+                            executed_items += 1;
+                            reclaimed_bytes_estimated =
+                                reclaimed_bytes_estimated.saturating_add(item.reclaimable_bytes);
+                            messages.push(format!("paccache {arg} (pkexec): ok"));
+                        }
+                        CleanupTargetKind::Journal => {
+                            let journalctl =
+                                resolve_host_binary(&["/usr/bin/journalctl", "/bin/journalctl"])
+                                    .ok_or_else(|| {
+                                        missing_optional_tool_msg("journalctl", "systemd not found")
+                                    })?;
+                            let out =
+                                run_pkexec_allowlisted(&journalctl, &["--vacuum-size=64M"]).await?;
+                            if !out.status.success() {
+                                let stderr =
+                                    String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                return Err(if stderr.is_empty() {
+                                    "journalctl vacuum failed".to_string()
+                                } else {
+                                    stderr
+                                });
+                            }
+                            executed_items += 1;
+                            reclaimed_bytes_estimated =
+                                reclaimed_bytes_estimated.saturating_add(item.reclaimable_bytes);
+                            messages.push("journalctl --vacuum-size=64M (pkexec): ok".to_string());
+                        }
+                        CleanupTargetKind::Aur | CleanupTargetKind::Shaders => {}
+                    }
+                }
+            }
+        }
     }
 
     let user_items: Vec<_> = exec_plan
@@ -1041,73 +1410,43 @@ pub async fn app_action(action: String, pkg: String) -> Result<String, String> {
                 AppSourceKind::PacmanRepo | AppSourceKind::AurForeign => {
                     if let Some(ref pkg_name) = app.package_name {
                         validate_pacman_package_name(pkg_name).map_err(|e| e.to_string())?;
-                        enum HelperOutcome {
-                            Ok(String),
-                            FallbackPkexec,
-                        }
-                        let outcome = match helper_proxy().await {
-                            Ok(proxy) => match proxy
-                                .call::<_, _, String>("RemovePackage", &(pkg_name.clone(), true))
-                                .await
-                            {
-                                Ok(msg) => HelperOutcome::Ok(msg),
-                                Err(zbus::Error::MethodError(ref name, _, _))
-                                    if matches!(
-                                        name.as_str(),
-                                        "org.freedesktop.DBus.Error.UnknownMethod"
-                                            | "org.freedesktop.DBus.Error.ServiceUnknown"
-                                            | "org.freedesktop.DBus.Error.NameHasNoOwner"
-                                    ) =>
-                                {
-                                    HelperOutcome::FallbackPkexec
-                                }
-                                Err(e) => return Err(format_dbus_error(e)),
-                            },
-                            Err(err)
-                                if err.contains("Helper1 D-Bus proxy error")
-                                    || err.contains("not installed") =>
-                            {
-                                HelperOutcome::FallbackPkexec
-                            }
-                            Err(err) => return Err(err),
+                        let outcome = match connect_helper_optional().await? {
+                            Some(proxy) => classify_helper_call(
+                                proxy
+                                    .call::<_, _, String>(
+                                        "RemovePackage",
+                                        &(pkg_name.clone(), true),
+                                    )
+                                    .await,
+                            )?,
+                            None => HelperOutcome::FallbackPkexec,
                         };
 
                         let msg = match outcome {
                             HelperOutcome::Ok(m) => m,
                             HelperOutcome::FallbackPkexec => {
-                                let out = tokio::process::Command::new("/usr/bin/pkexec")
-                                    .args([
-                                        "/usr/bin/pacman",
-                                        "-Rns",
-                                        "--noconfirm",
-                                        "--",
-                                        pkg_name,
-                                    ])
-                                    .output()
-                                    .await
-                                    .map_err(|e| format!("Failed to run pkexec pacman: {e}"))?;
-                                match out.status.code() {
-                                    Some(0) => {
-                                        format!("Removed package `{pkg_name}` via pacman -Rns")
-                                    }
-                                    Some(126) => {
-                                        return Err("Authentication cancelled by user.".to_string());
-                                    }
-                                    Some(127) => {
-                                        return Err(
-                                            "Polkit authorization failed or no authentication agent is running."
-                                                .to_string(),
-                                        );
-                                    }
-                                    _ => {
-                                        let stderr =
-                                            String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                        return Err(if stderr.is_empty() {
-                                            format!("pacman -Rns failed for `{pkg_name}`")
-                                        } else {
-                                            stderr
-                                        });
-                                    }
+                                let pacman_bin = resolve_host_binary(&["/usr/bin/pacman"])
+                                    .ok_or_else(|| {
+                                        missing_optional_tool_msg(
+                                            "pacman",
+                                            "system package manager unavailable",
+                                        )
+                                    })?;
+                                let out = run_pkexec_allowlisted(
+                                    &pacman_bin,
+                                    &["-Rns", "--noconfirm", "--", pkg_name],
+                                )
+                                .await?;
+                                if out.status.success() {
+                                    format!("Removed package `{pkg_name}` via pacman -Rns")
+                                } else {
+                                    let stderr =
+                                        String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                    return Err(if stderr.is_empty() {
+                                        format!("pacman -Rns failed for `{pkg_name}`")
+                                    } else {
+                                        stderr
+                                    });
                                 }
                             }
                         };
@@ -1347,4 +1686,24 @@ pub async fn copy_text(text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || copy_text_wayland(&text))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkexec_device_validator_blocks_injection_and_traversal() {
+        assert!(resolve_block_device_for_pkexec("/dev/nvme0n1;id").is_err());
+        assert!(resolve_block_device_for_pkexec("/dev/../etc/passwd").is_err());
+        assert!(resolve_block_device_for_pkexec("/etc/hostname").is_err());
+        assert!(resolve_block_device_for_pkexec("").is_err());
+    }
+
+    #[test]
+    fn missing_tool_note_is_calm_and_descriptive() {
+        let note = missing_optional_tool_msg("smartctl", "install `smartmontools`");
+        assert!(note.contains("Optional host tool"));
+        assert!(note.contains("smartctl"));
+    }
 }

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "${0}")")"
+export PATH="${HERE}/usr/bin:${PATH}"
+export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+# Preserve native Wayland on Hyprland/Sway instead of forcing X11
+if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+  export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
+fi
+
+# Guard against WebKitGTK DMABUF black-screen/crash on NVIDIA Wayland setups
+if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ -e /dev/nvidia0 || "${__GLX_VENDOR_LIBRARY_NAME:-}" == "nvidia" ]]; then
+  export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+fi
+
+exec "${HERE}/usr/bin/foldblock" "$@"

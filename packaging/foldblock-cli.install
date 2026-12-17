@@ -1,0 +1,17 @@
+post_install() {
+  cat <<'EOF'
+==> Reload system D-Bus to pick up the Foldblock helper service:
+      sudo systemctl reload dbus
+
+==> Enable the user telemetry daemon for your session:
+      systemctl --user daemon-reload
+      systemctl --user enable --now storaged-user.service
+
+==> On Hyprland / Sway, ensure a Polkit agent (such as hyprpolkitagent or
+    plasma-polkit-agent) is running for privileged Btrfs/SMART/cleanup prompts.
+EOF
+}
+
+post_upgrade() {
+  post_install
+}

@@ -1,0 +1,237 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version override (defaults to Cargo.toml version or tag)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Workspace (Rust + Frontend)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system build & lint dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            desktop-file-utils \
+            libgtk-3-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxml2-utils \
+            pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: crates/storage-gui/package-lock.json
+
+      - name: Validate XML, desktop entries, and packaging scripts
+        run: |
+          xmllint --noout data/polkit/org.storagemgr.policy
+          xmllint --noout data/dbus/org.storagemgr.conf
+          desktop-file-validate data/desktop/org.foldblock.App.desktop
+          bash -n packaging/cli/build-cli-tarball.sh
+          bash -n packaging/appimage/AppRun
+          bash -n packaging/appimage/build-appimage.sh
+          bash -n packaging/PKGBUILD
+
+      - name: Build frontend assets
+        run: |
+          cd crates/storage-gui
+          npm ci
+          npm run build
+
+      - name: Format, clippy, and workspace tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+  build-cli-tarball:
+    name: Build CLI/TUI Tarball (Zero GUI Deps)
+    needs: verify
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (no Node.js / no WebKitGTK)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build portable CLI/TUI tarball
+        run: bash packaging/cli/build-cli-tarball.sh "${{ steps.ver.outputs.version }}"
+
+      - name: Upload CLI tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: foldblock-cli-tarball
+          path: |
+            dist/foldblock-cli-*-linux-x86_64.tar.gz
+            dist/foldblock-cli-*-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  build-gui-appimage:
+    name: Build Standalone GUI AppImage (Ubuntu 22.04 Container)
+    needs: verify
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Ubuntu 22.04 AppImage builder image
+        run: docker build -t foldblock-appimage-builder -f packaging/appimage/Dockerfile .
+
+      - name: Build Foldblock AppImage inside container
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            foldblock-appimage-builder \
+            bash packaging/appimage/build-appimage.sh "${{ steps.ver.outputs.version }}"
+
+      - name: Upload GUI AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: foldblock-gui-appimage
+          path: |
+            dist/Foldblock-*-x86_64.AppImage
+            dist/Foldblock-*-x86_64.AppImage.sha256
+          if-no-files-found: error
+
+  build-arch-pkg:
+    name: Build Arch Split Packages (foldblock-cli + foldblock)
+    needs: verify
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Arch build dependencies & create builder user
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm --needed \
+            rust \
+            nodejs \
+            npm \
+            pkgconf \
+            webkit2gtk-4.1 \
+            gtk3 \
+            sudo
+          useradd -m -s /bin/bash builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+
+      - name: Build split Arch packages via makepkg
+        run: |
+          WORK_COPY=/home/builder/foldblock-build
+          cp -a "${GITHUB_WORKSPACE}" "${WORK_COPY}"
+          chown -R builder:builder "${WORK_COPY}"
+          su - builder -c "cd '${WORK_COPY}/packaging' && makepkg -s --noconfirm"
+          mkdir -p dist
+          cp -v "${WORK_COPY}"/packaging/*.pkg.tar.zst dist/
+          (
+            cd dist
+            for f in *.pkg.tar.zst; do
+              sha256sum "$f" > "${f}.sha256"
+            done
+          )
+
+      - name: Upload Arch split packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: foldblock-arch-pkgs
+          path: |
+            dist/foldblock-cli-*.pkg.tar.zst*
+            dist/foldblock-*.pkg.tar.zst*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-cli-tarball, build-gui-appimage, build-arch-pkg]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate consolidated SHA256SUMS
+        run: |
+          cd release-artifacts
+          rm -f SHA256SUMS
+          for f in *.tar.gz *.AppImage *.pkg.tar.zst; do
+            [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS
+          done
+          cat SHA256SUMS
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/*.tar.gz
+            release-artifacts/*.AppImage
+            release-artifacts/*.pkg.tar.zst
+            release-artifacts/SHA256SUMS
+          body: |
+            ## Foldblock Release `${{ github.ref_name }}`
+
+            Choose the distribution track that fits your workflow:
+
+            ### 1. CLI / TUI (Lightweight — Zero GUI / WebKitGTK Dependencies)
+            - **Arch / CachyOS split package:** `foldblock-cli-*.pkg.tar.zst` (`pacman -U`, includes `foldblock-cli`, `foldblock-tui`, `storaged-user`, `storaged-helper`, systemd, D-Bus, and Polkit files)
+            - **Portable Linux tarball (`glibc >= 2.35`):** `foldblock-cli-*-linux-x86_64.tar.gz`
+
+            ### 2. Desktop GUI (Material 3 Expressive)
+            - **Arch / CachyOS split package:** `foldblock-*.pkg.tar.zst` (depends on `foldblock-cli`, adds `/usr/bin/foldblock`, desktop entry, and icons)
+            - **Portable Linux AppImage:** `Foldblock-*-x86_64.AppImage` (cross-distro standalone desktop app with native Wayland/Hyprland `AppRun` and automatic `pkexec` / unprivileged fallbacks)
+
+            Verify downloads with `sha256sum -c SHA256SUMS`.

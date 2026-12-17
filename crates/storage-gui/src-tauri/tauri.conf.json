@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Foldblock",
   "version": "0.1.0",
-  "identifier": "org.storagemgr.Gui",
+  "identifier": "org.foldblock.App",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -32,6 +32,8 @@
     "active": true,
     "targets": "all",
     "icon": [
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
       "icons/icon.png"
     ]
   }

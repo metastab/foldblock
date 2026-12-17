@@ -5,12 +5,14 @@ set -euo pipefail
 # Bind in hyprland.conf:
 #   bind = $mainMod, D, exec, /path/to/hyprland-picker.sh
 
-if command -v storagemgr >/dev/null 2>&1; then
+if command -v foldblock-cli >/dev/null 2>&1; then
+  STORAGE_CTL="foldblock-cli"
+elif command -v storagemgr >/dev/null 2>&1; then
   STORAGE_CTL="storagemgr"
-elif command -v storagectl >/dev/null 2>&1; then
-  STORAGE_CTL="storagectl"
+elif [[ -x "$HOME/.local/bin/storagectl" ]]; then
+  STORAGE_CTL="$HOME/.local/bin/storagectl"
 else
-  notify-send -u critical "storagectl" "Missing required binary: storagemgr or storagectl" || true
+  notify-send -u critical "Foldblock" "Missing required binary: foldblock-cli, storagemgr, or ~/.local/bin/storagectl" || true
   exit 1
 fi
 

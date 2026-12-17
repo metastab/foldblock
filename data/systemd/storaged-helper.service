@@ -1,12 +1,12 @@
 [Unit]
-Description=storagemgr privileged storage helper
-Documentation=man:storagectl(1)
+Description=Foldblock privileged storage helper
+Documentation=man:foldblock-cli(1)
 After=dbus.service
 
 [Service]
 Type=dbus
 BusName=org.storagemgr.Helper1
-ExecStart=/usr/lib/storagemgr/storaged-helper
+ExecStart=/usr/lib/foldblock/storaged-helper
 NoNewPrivileges=yes
 PrivateNetwork=yes
 PrivateTmp=yes

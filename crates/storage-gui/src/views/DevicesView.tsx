@@ -82,6 +82,7 @@ export function DevicesView({
   const [selectedKname, setSelectedKname] = useState<string | null>(null);
   const [sysfsInfo, setSysfsInfo] = useState<SysfsDeviceInfo | null>(null);
   const [smartHealth, setSmartHealth] = useState<SmartHealth | null>(null);
+  const [smartNote, setSmartNote] = useState<string | null>(null);
   const [smartLoading, setSmartLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [luksPromptTarget, setLuksPromptTarget] = useState<BlockDevice | null>(null);
@@ -131,6 +132,7 @@ export function DevicesView({
       return;
     }
     setSmartHealth(null);
+    setSmartNote(null);
     let cancelled = false;
     api
       .getDeviceSysfs(selectedNode.parentDiskKname)
@@ -167,11 +169,17 @@ export function DevicesView({
 
   const handleReadSmart = async (target: string) => {
     setSmartLoading(true);
+    setSmartNote(null);
     try {
       const res = await api.readDeviceSmart(target);
       setSmartHealth(res);
     } catch (err) {
-      onNotify("error", `SMART telemetry error: ${String(err)}`);
+      const msg = String(err);
+      if (msg.includes("Optional host tool")) {
+        setSmartNote(msg);
+      } else {
+        onNotify("error", `SMART telemetry error: ${msg}`);
+      }
     } finally {
       setSmartLoading(false);
     }
@@ -547,6 +555,18 @@ export function DevicesView({
                 </span>
               </div>
             </div>
+
+            {smartNote && (
+              <div
+                className="rounded-[20px] p-3.5 text-xs leading-relaxed"
+                style={{
+                  backgroundColor: "var(--md-sys-color-surface-container)",
+                  color: "var(--md-sys-color-on-surface-variant)",
+                }}
+              >
+                {smartNote}
+              </div>
+            )}
 
             {smartHealth && (
               <div

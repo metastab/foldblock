@@ -4,9 +4,10 @@
 
 ## Architecture
 
-1. **`storagectl` / `foldblock-tui`** (`~/.local/bin/storagectl` and `~/.local/bin/foldblock-tui`, or `/usr/bin/storagemgr` via `PKGBUILD` to avoid colliding with `systemd >= 262`'s `/usr/bin/storagectl`): Unprivileged CLI (`--json`, `--format waybar`, `--no-daemon`, `--ask-auth`), event watcher (`watch`), and keyboard-first `ratatui` TUI (`foldblock-tui` or `storagectl tui`).
-2. **`storaged-user`** (`/usr/lib/storagemgr/storaged-user`): Unprivileged `systemd --user` daemon listening on `$XDG_RUNTIME_DIR/storage-mgr.sock` (`0600`). Caches mount/device state for `< 50ms` Waybar reads and sends desktop alerts via `org.freedesktop.Notifications` with a 15-minute per-mount cooldown.
-3. **`storaged-helper`** (`/usr/lib/storagemgr/storaged-helper`): Idle-exiting (120s) D-Bus-activated root helper (`org.storagemgr.Helper1`) gated by **Polkit** (`Header::sender()` bus name verification). Executes only allowlisted binaries without a shell (`/usr/bin/btrfs`, `/usr/bin/snapper`, `/usr/bin/paccache`, `/usr/bin/journalctl`, `/usr/bin/smartctl`, `/usr/bin/compsize`).
+1. **`storagectl` / `foldblock-cli` / `foldblock-tui`** (`~/.local/bin/storagectl` + `foldblock-tui`, or `/usr/bin/foldblock-cli` + `/usr/bin/foldblock-tui` via `PKGBUILD` to avoid colliding with `systemd >= 262`'s `/usr/bin/storagectl`): Unprivileged CLI (`--json`, `--format waybar`, `--no-daemon`, `--ask-auth`), event watcher (`watch`), and keyboard-first `ratatui` TUI (`foldblock-tui` or `storagectl tui`).
+2. **`storaged-user`** (`/usr/lib/foldblock/storaged-user`): Unprivileged `systemd --user` daemon listening on `$XDG_RUNTIME_DIR/storage-mgr.sock` (`0600`). Caches mount/device state for `< 50ms` Waybar reads and sends desktop alerts via `org.freedesktop.Notifications` with a 15-minute per-mount cooldown.
+3. **`storaged-helper`** (`/usr/lib/foldblock/storaged-helper`): Idle-exiting (120s) D-Bus-activated root helper (`org.storagemgr.Helper1`) gated by **Polkit** (`Header::sender()` bus name verification). Executes only allowlisted binaries without a shell (`/usr/bin/btrfs`, `/usr/bin/snapper`, `/usr/bin/paccache`, `/usr/bin/journalctl`, `/usr/bin/smartctl`, `/usr/bin/compsize`).
+4. **`foldblock`** (`/usr/bin/foldblock`, desktop ID `org.foldblock.App`): Standalone Material 3 Expressive Tauri v2 desktop GUI. Works natively with `storaged-user`/`storaged-helper`, or transparently in standalone AppImage mode with `storage-core` direct reads, UDisks2, and `pkexec` fallback.
 
 ## Building & Testing
 
@@ -17,18 +18,55 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-## Installation (Arch / CachyOS)
+## Separate Release Tracks & Installation
 
-Build and install with the included `packaging/PKGBUILD`:
+Foldblock ships two **independent tracks** so terminal-only hosts do not pull WebKitGTK/GTK, while desktop users get either a native package or a portable AppImage:
+
+### Track 1: CLI / TUI (Lightweight — Zero GUI Dependencies)
+
+- **Arch / CachyOS split package (`foldblock-cli`)**:
+  ```bash
+  cd packaging
+  makepkg -s
+  sudo pacman -U foldblock-cli-*.pkg.tar.zst
+  ```
+  Installs `/usr/bin/foldblock-cli`, `/usr/bin/foldblock-tui`, `/usr/lib/foldblock/storaged-{user,helper}`, systemd units, D-Bus service config, and Polkit rules with only `udisks2` + `polkit` runtime dependencies.
+
+- **Portable Linux Tarball (`foldblock-cli-<version>-linux-x86_64.tar.gz`)** (Arch, CachyOS, Fedora, Ubuntu, Debian, Mint):
+  ```bash
+  # Build locally (Node.js not required)
+  ./packaging/cli/build-cli-tarball.sh
+
+  # Or unpack a release tarball into ~/.local/bin
+  tar -xzf foldblock-cli-0.1.0-linux-x86_64.tar.gz
+  install -Dm755 foldblock-cli-0.1.0/bin/storagectl ~/.local/bin/storagectl
+  ln -sf storagectl ~/.local/bin/foldblock-cli
+  ln -sf storagectl ~/.local/bin/foldblock-tui
+  ```
+
+### Track 2: Standalone Desktop GUI (`Foldblock`)
+
+- **Arch / CachyOS split package (`foldblock`)** (depends on `foldblock-cli`, adds `/usr/bin/foldblock`, `.desktop` entry `org.foldblock.App`, and Treemap Squircle icons):
+  ```bash
+  sudo pacman -U packaging/foldblock-0.1.0-*.pkg.tar.zst
+  ```
+
+- **Portable Cross-Distro AppImage (`Foldblock-<version>-x86_64.AppImage`)** (Ubuntu 22.04 `glibc` baseline with Wayland/Hyprland `AppRun`):
+  ```bash
+  # Build reproducibly inside Ubuntu 22.04 container
+  docker build -t foldblock-appimage-builder -f packaging/appimage/Dockerfile .
+  docker run --rm -v "$PWD:/work" -w /work foldblock-appimage-builder bash packaging/appimage/build-appimage.sh
+
+  # Run directly (works standalone even without storaged-user / Helper1)
+  chmod +x dist/Foldblock-0.1.0-x86_64.AppImage
+  ./dist/Foldblock-0.1.0-x86_64.AppImage
+  ```
+
+Enable the user telemetry daemon (native install):
 
 ```bash
-cd packaging
-makepkg -si
-```
-
-Enable the user telemetry daemon:
-
-```bash
+sudo systemctl reload dbus
+systemctl --user daemon-reload
 systemctl --user enable --now storaged-user.service
 ```
 
@@ -38,7 +76,7 @@ Privileged operations (`btrfs`, `snap`, `smart`, `clean apply` for root targets)
 
 ```ini
 exec-once = systemctl --user start hyprpolkitagent
-bind = $mainMod, D, exec, /usr/share/doc/storagemgr/examples/hyprland-picker.sh
+bind = $mainMod, D, exec, /usr/share/doc/foldblock-cli/examples/hyprland-picker.sh
 ```
 
 ### Waybar Setup

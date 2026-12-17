@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Foldblock
+Comment=Modern Material 3 Expressive storage analyzer and disk manager
+Exec=/usr/bin/foldblock %U
+Icon=org.foldblock.App
+Terminal=false
+Type=Application
+Categories=System;Filesystem;Utility;
+Keywords=disk;storage;btrfs;analyzer;cleanup;drives;
+StartupNotify=true
+StartupWMClass=org.foldblock.App
