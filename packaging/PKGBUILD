@@ -1,0 +1,70 @@
+# Maintainer: storagectl contributors
+pkgname=storagemgr
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Privilege-separated storage manager for Arch/CachyOS and Hyprland"
+arch=('x86_64' 'aarch64')
+url="https://example.invalid/storage-mgr"
+license=('MIT' 'Apache-2.0')
+depends=('dbus' 'polkit' 'udisks2' 'util-linux' 'systemd-libs')
+optdepends=(
+  'btrfs-progs: Btrfs subvolume, usage, scrub, and balance management'
+  'snapper: Snapper snapshot management'
+  'smartmontools: SMART and NVMe drive telemetry'
+  'pacman-contrib: paccache dry-run and pruning support'
+  'compsize: Btrfs compression ratio inspection'
+  'hyprpolkitagent: Hyprland Polkit authentication agent'
+  'jq: required by example Hyprland picker script'
+  'wofi: Wayland launcher for example Hyprland picker script'
+)
+makedepends=('cargo')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  export PATH="$HOME/.cargo/bin:$PATH"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo build --release --locked
+}
+
+check() {
+  cd "$startdir/.."
+  export PATH="$HOME/.cargo/bin:$PATH"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --workspace --locked
+}
+
+package() {
+  cd "$startdir/.."
+
+  # Installed as /usr/bin/storagemgr system-wide to avoid colliding with
+  # /usr/bin/storagectl shipped by systemd >= 262.
+  install -Dm755 "target/release/storagectl" "$pkgdir/usr/bin/storagemgr"
+  ln -s storagemgr "$pkgdir/usr/bin/foldblock-tui"
+  install -Dm755 "target/release/storaged-user" "$pkgdir/usr/lib/storagemgr/storaged-user"
+  install -Dm755 "target/release/storaged-helper" "$pkgdir/usr/lib/storagemgr/storaged-helper"
+
+  install -Dm644 "data/dbus/org.storagemgr.Helper1.service" \
+    "$pkgdir/usr/share/dbus-1/system-services/org.storagemgr.Helper1.service"
+  install -Dm644 "data/dbus/org.storagemgr.conf" \
+    "$pkgdir/usr/share/dbus-1/system.d/org.storagemgr.conf"
+  install -Dm644 "data/polkit/org.storagemgr.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/org.storagemgr.policy"
+
+  install -Dm644 "data/systemd/storaged-user.service" \
+    "$pkgdir/usr/lib/systemd/user/storaged-user.service"
+  install -Dm644 "data/systemd/storaged-helper.service" \
+    "$pkgdir/usr/lib/systemd/system/storaged-helper.service"
+
+  install -Dm644 "examples/waybar.json" "$pkgdir/usr/share/doc/$pkgname/examples/waybar.json"
+  install -Dm755 "examples/hyprland-picker.sh" "$pkgdir/usr/share/doc/$pkgname/examples/hyprland-picker.sh"
+  install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+
+  install -dm755 "$pkgdir/usr/share/bash-completion/completions"
+  install -dm755 "$pkgdir/usr/share/zsh/site-functions"
+  install -dm755 "$pkgdir/usr/share/fish/vendor_completions.d"
+  "$pkgdir/usr/bin/storagemgr" completions bash > "$pkgdir/usr/share/bash-completion/completions/storagemgr"
+  "$pkgdir/usr/bin/storagemgr" completions zsh > "$pkgdir/usr/share/zsh/site-functions/_storagemgr"
+  "$pkgdir/usr/bin/storagemgr" completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/storagemgr.fish"
+}

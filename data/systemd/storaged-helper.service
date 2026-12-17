@@ -1,0 +1,16 @@
+[Unit]
+Description=storagemgr privileged storage helper
+Documentation=man:storagectl(1)
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.storagemgr.Helper1
+ExecStart=/usr/lib/storagemgr/storaged-helper
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

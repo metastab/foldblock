@@ -1,0 +1,1350 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::desktop::{
+    copy_text_wayland, list_open_with_apps_for_path, open_path_with_custom_command,
+    open_path_with_desktop_app, open_terminal_at_path, read_entry_metadata,
+    reveal_path_in_file_manager, EntryMetadataDto, OpenWithResponse,
+};
+use storage_core::analyzer::{
+    delete_analyzer_path_checked, is_protected_analyzer_path, scan_path_with_progress, ScanOptions,
+    ScanProgressCounters, ScanReport,
+};
+use storage_core::apps::{
+    clear_app_paths_checked, discover_installed_apps, validate_flatpak_app_id,
+    validate_pacman_package_name, AppDiscoveryEnv, AppSourceKind, InstalledApp,
+};
+use storage_core::build_local_snapshot;
+use storage_core::cleanup::{
+    allowed_user_cleanup_roots, build_action_plan, clear_directory_contents_checked,
+    scan_cleanup_plan, verify_action_plan, CleanupScanEnv, DEFAULT_PLAN_TTL_SECS,
+};
+use storage_core::find_blocking_processes;
+use storage_core::ipc::{default_user_socket_path, UserDaemonRequest, UserDaemonResponse};
+use storage_core::lsblk::read_lsblk_devices;
+use storage_core::model::{
+    now_epoch_secs, ActionPlan, BlockDevice, BtrfsSummary, CleanupExecutionResult,
+    CleanupTargetKind, HealthSeverity, MountStatus, SmartHealth, SnapperSnapshot, StorageAlert,
+    ThresholdConfig,
+};
+use storage_core::mountinfo::{collect_real_mounts, is_system_protected_mount};
+use tauri::{AppHandle, Emitter, State};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::Mutex;
+use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::Connection;
+
+#[derive(Default)]
+pub struct GuiState {
+    pub cleanup_plans: Mutex<HashMap<String, ActionPlan>>,
+    pub analyze_cache: Mutex<HashMap<String, ScanReport>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OverviewSnapshot {
+    pub generated_at_epoch: u64,
+    pub overall_severity: HealthSeverity,
+    pub mounts: Vec<MountStatus>,
+    pub devices: Vec<BlockDevice>,
+    pub alerts: Vec<StorageAlert>,
+    pub snapshots_count: Option<usize>,
+    pub smart_summary: Option<String>,
+    pub active_jobs: usize,
+    pub daemon_connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SysfsDeviceInfo {
+    pub rotational: Option<bool>,
+    pub trim_supported: bool,
+    pub scheduler: Option<String>,
+    pub temp_celsius: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BtrfsStatus {
+    pub supported: bool,
+    pub btrfs_mounts: Vec<MountStatus>,
+    pub selected_mount: Option<String>,
+    pub summary: Option<BtrfsSummary>,
+    pub snapshots: Vec<SnapperSnapshot>,
+    pub active_jobs: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScanOptionsDto {
+    pub one_file_system: bool,
+    pub apparent_size: bool,
+    pub excludes: Vec<String>,
+    pub force_refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalyzeProgressEvent {
+    pub path: String,
+    pub files_seen: u64,
+    pub entries_seen: u64,
+    pub files_total: Option<u64>,
+    pub bytes_seen: u64,
+    pub bytes_total: Option<u64>,
+    pub percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanupProgressEvent {
+    pub percent: u8,
+    pub message: String,
+    pub current_item: Option<String>,
+}
+
+async fn try_user_daemon(req: &UserDaemonRequest, timeout: Duration) -> Option<UserDaemonResponse> {
+    let sock_path = std::env::var_os("STORAGED_USER_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(default_user_socket_path);
+
+    let fut = async {
+        let stream = UnixStream::connect(&sock_path).await.ok()?;
+        let (reader, mut writer) = stream.into_split();
+        let mut line = serde_json::to_string(req).ok()?;
+        line.push('\n');
+        writer.write_all(line.as_bytes()).await.ok()?;
+        writer.flush().await.ok()?;
+        let mut lines = BufReader::new(reader).lines();
+        let resp_line = lines.next_line().await.ok()??;
+        serde_json::from_str::<UserDaemonResponse>(&resp_line).ok()
+    };
+    tokio::time::timeout(timeout, fut).await.ok().flatten()
+}
+
+async fn helper_proxy() -> Result<zbus::Proxy<'static>, String> {
+    let conn = Connection::system()
+        .await
+        .map_err(|e| format!("System D-Bus connection failed: {e}"))?;
+    zbus::Proxy::new(
+        &conn,
+        "org.storagemgr.Helper1",
+        "/org/storagemgr/Helper1",
+        "org.storagemgr.Helper1",
+    )
+    .await
+    .map_err(|e| format!("Helper1 D-Bus proxy error: {e}"))
+}
+
+fn format_dbus_error(err: zbus::Error) -> String {
+    if let zbus::Error::MethodError(name, detail, _) = &err {
+        let n = name.as_str();
+        let msg = detail.clone().unwrap_or_else(|| err.to_string());
+        return match n {
+            "org.storagemgr.Error.NoPolkitAgent" => {
+                "No Polkit authentication agent is running. Start `plasma-polkit-agent` or `hyprpolkitagent`."
+                    .to_string()
+            }
+            "org.storagemgr.Error.AuthCancelled" => "Authentication cancelled by user.".to_string(),
+            "org.storagemgr.Error.AuthDenied" => format!("Authorization denied: {msg}"),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+            | "org.freedesktop.DBus.Error.NameHasNoOwner" => {
+                "Privileged helper `org.storagemgr.Helper1` is not installed on system D-Bus."
+                    .to_string()
+            }
+            "org.freedesktop.DBus.Error.UnknownMethod" => {
+                "Installed `storaged-helper` is outdated; upgrade the `storagemgr` system package."
+                    .to_string()
+            }
+            _ => msg,
+        };
+    }
+    err.to_string()
+}
+
+#[tauri::command]
+pub async fn get_overview() -> Result<OverviewSnapshot, String> {
+    if let Some(UserDaemonResponse::Snapshot { snapshot }) =
+        try_user_daemon(&UserDaemonRequest::GetSnapshot, Duration::from_millis(200)).await
+    {
+        if snapshot.generated_at_epoch > 0 {
+            return Ok(OverviewSnapshot {
+                generated_at_epoch: snapshot.generated_at_epoch,
+                overall_severity: snapshot.overall_severity,
+                mounts: snapshot.mounts,
+                devices: snapshot.devices,
+                alerts: snapshot.alerts,
+                snapshots_count: snapshot.snapshots_count,
+                smart_summary: snapshot.smart_summary,
+                active_jobs: snapshot.active_jobs,
+                daemon_connected: true,
+            });
+        }
+    }
+
+    let snapshot = tokio::task::spawn_blocking(|| {
+        let thresholds = ThresholdConfig::default();
+        build_local_snapshot(&thresholds)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    Ok(OverviewSnapshot {
+        generated_at_epoch: snapshot.generated_at_epoch,
+        overall_severity: snapshot.overall_severity,
+        mounts: snapshot.mounts,
+        devices: snapshot.devices,
+        alerts: snapshot.alerts,
+        snapshots_count: snapshot.snapshots_count,
+        smart_summary: snapshot.smart_summary,
+        active_jobs: snapshot.active_jobs,
+        daemon_connected: false,
+    })
+}
+
+#[tauri::command]
+pub async fn list_devices() -> Result<Vec<BlockDevice>, String> {
+    tokio::task::spawn_blocking(read_lsblk_devices)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_device_sysfs(kname: String) -> Result<SysfsDeviceInfo, String> {
+    if kname.contains('/') || kname.contains("..") || kname.is_empty() {
+        return Err("invalid kernel device name".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        let base = Path::new("/sys/block").join(&kname);
+        let rotational = std::fs::read_to_string(base.join("queue/rotational"))
+            .ok()
+            .map(|s| s.trim() != "0");
+        let trim_supported = std::fs::read_to_string(base.join("queue/discard_max_bytes"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            > 0;
+        let scheduler = std::fs::read_to_string(base.join("queue/scheduler"))
+            .ok()
+            .and_then(|s| {
+                s.split_whitespace()
+                    .find(|tok| tok.starts_with('[') && tok.ends_with(']'))
+                    .map(|tok| tok.trim_matches(&['[', ']'][..]).to_string())
+            });
+
+        let mut temp_celsius = None;
+        let hwmon_dir = base.join("device/hwmon");
+        if let Ok(entries) = std::fs::read_dir(&hwmon_dir) {
+            for ent in entries.flatten() {
+                if let Ok(raw) = std::fs::read_to_string(ent.path().join("temp1_input")) {
+                    if let Ok(millideg) = raw.trim().parse::<i64>() {
+                        temp_celsius = Some(millideg / 1000);
+                        break;
+                    }
+                }
+            }
+        }
+
+        SysfsDeviceInfo {
+            rotational,
+            trim_supported,
+            scheduler,
+            temp_celsius,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn read_device_smart(device_or_uuid: String) -> Result<SmartHealth, String> {
+    let proxy = helper_proxy().await?;
+    let json: String = proxy
+        .call("ReadSmart", &(device_or_uuid, true))
+        .await
+        .map_err(format_dbus_error)?;
+    serde_json::from_str(&json).map_err(|e| format!("Invalid SMART JSON: {e}"))
+}
+
+#[tauri::command]
+pub async fn device_action(
+    action: String,
+    target: String,
+    passphrase: Option<String>,
+) -> Result<String, String> {
+    let conn = Connection::system()
+        .await
+        .map_err(|e| format!("System D-Bus error: {e}"))?;
+
+    let manager = zbus::Proxy::new(
+        &conn,
+        "org.freedesktop.UDisks2",
+        "/org/freedesktop/UDisks2/Manager",
+        "org.freedesktop.UDisks2.Manager",
+    )
+    .await
+    .map_err(format_dbus_error)?;
+
+    let mut devspec: HashMap<&str, Value<'_>> = HashMap::new();
+    let trimmed = target.trim();
+    if trimmed.starts_with('/') {
+        devspec.insert("path", Value::from(trimmed));
+    } else if Path::new(&format!("/dev/{trimmed}")).exists() {
+        devspec.insert("path", Value::from(format!("/dev/{trimmed}")));
+    } else {
+        devspec.insert("uuid", Value::from(trimmed));
+    }
+
+    let empty_opts: HashMap<&str, Value<'_>> = HashMap::new();
+    let paths: Vec<OwnedObjectPath> = manager
+        .call("ResolveDevice", &(devspec, empty_opts))
+        .await
+        .map_err(format_dbus_error)?;
+    let obj_path = paths
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("No UDisks2 device found for `{target}`"))?;
+
+    let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
+    opts.insert("auth.no_user_interaction", Value::Bool(false));
+
+    let read_mountpoints = || async {
+        let Ok(fs_proxy) = zbus::Proxy::new(
+            &conn,
+            "org.freedesktop.UDisks2",
+            obj_path.as_str(),
+            "org.freedesktop.UDisks2.Filesystem",
+        )
+        .await
+        else {
+            return Vec::new();
+        };
+        let Ok(raw): std::result::Result<Vec<Vec<u8>>, _> =
+            fs_proxy.get_property("MountPoints").await
+        else {
+            return Vec::new();
+        };
+        raw.into_iter()
+            .filter_map(|mut b| {
+                while b.last() == Some(&0) {
+                    b.pop();
+                }
+                String::from_utf8(b).ok()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    match action.as_str() {
+        "mount" => {
+            let fs = zbus::Proxy::new(
+                &conn,
+                "org.freedesktop.UDisks2",
+                obj_path.as_str(),
+                "org.freedesktop.UDisks2.Filesystem",
+            )
+            .await
+            .map_err(format_dbus_error)?;
+            let mp: String = fs
+                .call("Mount", &(opts,))
+                .await
+                .map_err(format_dbus_error)?;
+            Ok(format!("Mounted at {mp}"))
+        }
+        "unmount" => {
+            let mps = read_mountpoints().await;
+            for mp in &mps {
+                if is_system_protected_mount(mp) {
+                    return Err(format!("Blocked unmounting protected system mount `{mp}`"));
+                }
+            }
+            let fs = zbus::Proxy::new(
+                &conn,
+                "org.freedesktop.UDisks2",
+                obj_path.as_str(),
+                "org.freedesktop.UDisks2.Filesystem",
+            )
+            .await
+            .map_err(format_dbus_error)?;
+            if let Err(e) = fs.call::<_, _, ()>("Unmount", &(opts,)).await {
+                let mut msg = format_dbus_error(e);
+                for mp in &mps {
+                    let blockers = find_blocking_processes(Path::new(mp));
+                    if !blockers.is_empty() {
+                        let summary = blockers
+                            .iter()
+                            .take(4)
+                            .map(|b| format!("{} ({})", b.comm, b.pid))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        msg = format!("{msg}; held by: {summary}");
+                    }
+                }
+                return Err(msg);
+            }
+            Ok(format!("Unmounted {target}"))
+        }
+        "unlock" => {
+            let pass = passphrase
+                .ok_or_else(|| "Passphrase required to unlock LUKS device".to_string())?;
+            let enc = zbus::Proxy::new(
+                &conn,
+                "org.freedesktop.UDisks2",
+                obj_path.as_str(),
+                "org.freedesktop.UDisks2.Encrypted",
+            )
+            .await
+            .map_err(format_dbus_error)?;
+            let unlocked: OwnedObjectPath = enc
+                .call("Unlock", &(pass, opts))
+                .await
+                .map_err(format_dbus_error)?;
+            Ok(format!("Unlocked -> {unlocked}"))
+        }
+        "lock" => {
+            let enc = zbus::Proxy::new(
+                &conn,
+                "org.freedesktop.UDisks2",
+                obj_path.as_str(),
+                "org.freedesktop.UDisks2.Encrypted",
+            )
+            .await
+            .map_err(format_dbus_error)?;
+            enc.call::<_, _, ()>("Lock", &(opts,))
+                .await
+                .map_err(format_dbus_error)?;
+            Ok(format!("Locked {target}"))
+        }
+        "eject" => {
+            let mps = read_mountpoints().await;
+            for mp in &mps {
+                if is_system_protected_mount(mp) {
+                    return Err(format!("Blocked ejecting protected system mount `{mp}`"));
+                }
+            }
+            if !mps.is_empty() {
+                let fs = zbus::Proxy::new(
+                    &conn,
+                    "org.freedesktop.UDisks2",
+                    obj_path.as_str(),
+                    "org.freedesktop.UDisks2.Filesystem",
+                )
+                .await
+                .map_err(format_dbus_error)?;
+                fs.call::<_, _, ()>("Unmount", &(opts.clone(),))
+                    .await
+                    .map_err(format_dbus_error)?;
+            }
+            let blk = zbus::Proxy::new(
+                &conn,
+                "org.freedesktop.UDisks2",
+                obj_path.as_str(),
+                "org.freedesktop.UDisks2.Block",
+            )
+            .await
+            .map_err(format_dbus_error)?;
+            let drive_path: OwnedObjectPath =
+                blk.get_property("Drive").await.map_err(format_dbus_error)?;
+            if drive_path.as_str() != "/" {
+                let drive = zbus::Proxy::new(
+                    &conn,
+                    "org.freedesktop.UDisks2",
+                    drive_path.as_str(),
+                    "org.freedesktop.UDisks2.Drive",
+                )
+                .await
+                .map_err(format_dbus_error)?;
+                let ejectable: bool = drive.get_property("Ejectable").await.unwrap_or(false);
+                if ejectable {
+                    let _ = drive.call::<_, _, ()>("Eject", &(opts.clone(),)).await;
+                }
+                drive
+                    .call::<_, _, ()>("PowerOff", &(opts,))
+                    .await
+                    .map_err(format_dbus_error)?;
+            }
+            Ok(format!("Safely ejected {target}"))
+        }
+        other => Err(format!("Unsupported device action `{other}`")),
+    }
+}
+
+#[tauri::command]
+pub async fn get_btrfs_status(mount: Option<String>) -> Result<BtrfsStatus, String> {
+    let (mounts, _) = tokio::task::spawn_blocking(|| {
+        let t = ThresholdConfig::default();
+        collect_real_mounts(&t)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let btrfs_mounts: Vec<MountStatus> = mounts
+        .into_iter()
+        .filter(|m| m.capabilities.supports_subvolumes)
+        .collect();
+
+    if btrfs_mounts.is_empty() {
+        return Ok(BtrfsStatus {
+            supported: false,
+            btrfs_mounts: Vec::new(),
+            selected_mount: None,
+            summary: None,
+            snapshots: Vec::new(),
+            active_jobs: Vec::new(),
+            note: Some(
+                "No mounted Btrfs filesystems detected on this system. Mounted volumes use ext4/vfat."
+                    .to_string(),
+            ),
+        });
+    }
+
+    let selected_mount = mount
+        .filter(|m| btrfs_mounts.iter().any(|bm| &bm.mount_point == m))
+        .unwrap_or_else(|| btrfs_mounts[0].mount_point.clone());
+
+    let proxy = match helper_proxy().await {
+        Ok(p) => p,
+        Err(e) => {
+            return Ok(BtrfsStatus {
+                supported: true,
+                btrfs_mounts,
+                selected_mount: Some(selected_mount),
+                summary: None,
+                snapshots: Vec::new(),
+                active_jobs: Vec::new(),
+                note: Some(e),
+            });
+        }
+    };
+
+    let summary = match proxy
+        .call::<_, _, String>("InspectBtrfs", &(selected_mount.clone(), true, true))
+        .await
+    {
+        Ok(json) => serde_json::from_str::<BtrfsSummary>(&json).ok(),
+        Err(e) => {
+            return Ok(BtrfsStatus {
+                supported: true,
+                btrfs_mounts,
+                selected_mount: Some(selected_mount),
+                summary: None,
+                snapshots: Vec::new(),
+                active_jobs: Vec::new(),
+                note: Some(format_dbus_error(e)),
+            });
+        }
+    };
+
+    let snapshots = match proxy
+        .call::<_, _, String>("ListSnapshots", &("", false))
+        .await
+    {
+        Ok(json) => serde_json::from_str::<Vec<SnapperSnapshot>>(&json).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    let active_jobs = proxy
+        .call::<_, _, Vec<String>>("ListActiveJobs", &())
+        .await
+        .unwrap_or_default();
+
+    Ok(BtrfsStatus {
+        supported: true,
+        btrfs_mounts,
+        selected_mount: Some(selected_mount),
+        summary,
+        snapshots,
+        active_jobs,
+        note: None,
+    })
+}
+
+#[tauri::command]
+pub async fn btrfs_action(
+    action: String,
+    mount: String,
+    dusage: Option<u8>,
+    description: Option<String>,
+    snap_id: Option<u64>,
+) -> Result<String, String> {
+    let proxy = helper_proxy().await?;
+    match action.as_str() {
+        "scrub_start" => {
+            let job: OwnedObjectPath = proxy
+                .call("StartBtrfsJob", &("scrub", mount, 0u8, true))
+                .await
+                .map_err(format_dbus_error)?;
+            Ok(format!("Started scrub job: {job}"))
+        }
+        "balance_start" => {
+            let job: OwnedObjectPath = proxy
+                .call(
+                    "StartBtrfsJob",
+                    &("balance", mount, dusage.unwrap_or(50), true),
+                )
+                .await
+                .map_err(format_dbus_error)?;
+            Ok(format!("Started balance job: {job}"))
+        }
+        "scrub_cancel" => proxy
+            .call("CancelBtrfsOp", &("scrub", mount, true))
+            .await
+            .map_err(format_dbus_error),
+        "balance_cancel" => proxy
+            .call("CancelBtrfsOp", &("balance", mount, true))
+            .await
+            .map_err(format_dbus_error),
+        "snap_create" => proxy
+            .call(
+                "CreateSnapshot",
+                &(
+                    "root",
+                    description.unwrap_or_else(|| "storage-gui manual snapshot".to_string()),
+                    true,
+                ),
+            )
+            .await
+            .map_err(format_dbus_error),
+        "snap_delete" => {
+            let id = snap_id.ok_or_else(|| "Missing snapshot id".to_string())?;
+            proxy
+                .call("DeleteSnapshot", &("root", id, false, true))
+                .await
+                .map_err(format_dbus_error)
+        }
+        other => Err(format!("Unknown Btrfs action `{other}`")),
+    }
+}
+
+#[tauri::command]
+pub async fn scan_cleanup(state: State<'_, GuiState>) -> Result<ActionPlan, String> {
+    let targets = vec![
+        CleanupTargetKind::Pacman,
+        CleanupTargetKind::Aur,
+        CleanupTargetKind::Journal,
+        CleanupTargetKind::Shaders,
+    ];
+    let target_strs: Vec<String> = targets.iter().map(|t| t.as_str().to_string()).collect();
+
+    let plan = if let Some(UserDaemonResponse::CleanupPlan { plan }) = try_user_daemon(
+        &UserDaemonRequest::ScanCleanup {
+            targets: target_strs,
+            keep_versions: 3,
+        },
+        Duration::from_secs(5),
+    )
+    .await
+    {
+        plan
+    } else {
+        tokio::task::spawn_blocking(move || {
+            let env = CleanupScanEnv::from_process_env();
+            scan_cleanup_plan(&targets, 3, &env)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
+    };
+
+    state
+        .cleanup_plans
+        .lock()
+        .await
+        .insert(plan.plan_digest.clone(), plan.clone());
+    Ok(plan)
+}
+
+#[tauri::command]
+pub async fn execute_cleanup(
+    app: AppHandle,
+    state: State<'_, GuiState>,
+    plan_digest: String,
+    selected_ids: Vec<String>,
+) -> Result<CleanupExecutionResult, String> {
+    let stored_plan = state
+        .cleanup_plans
+        .lock()
+        .await
+        .get(&plan_digest)
+        .cloned()
+        .ok_or_else(|| "Cleanup plan expired or not found; rescan first.".to_string())?;
+
+    let selected_items: Vec<_> = stored_plan
+        .items
+        .into_iter()
+        .filter(|item| {
+            let key = format!("{}:{}", item.target.as_str(), item.path);
+            selected_ids.iter().any(|s| s == &item.path || s == &key)
+        })
+        .collect();
+
+    if selected_items.is_empty() {
+        return Err("No cleanup items selected.".to_string());
+    }
+
+    let exec_plan = build_action_plan(
+        selected_items,
+        stored_plan.keep_versions,
+        now_epoch_secs(),
+        DEFAULT_PLAN_TTL_SECS,
+    )
+    .map_err(|e| e.to_string())?;
+
+    verify_action_plan(&exec_plan, &exec_plan.plan_digest, now_epoch_secs())
+        .map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "cleanup-progress",
+        CleanupProgressEvent {
+            percent: 10,
+            message: "Starting cleanup execution...".to_string(),
+            current_item: None,
+        },
+    );
+
+    let mut executed_items = 0usize;
+    let mut reclaimed_bytes_estimated = 0u64;
+    let mut messages = Vec::new();
+
+    let needs_root = exec_plan.items.iter().any(|i| i.requires_root);
+    if needs_root {
+        let _ = app.emit(
+            "cleanup-progress",
+            CleanupProgressEvent {
+                percent: 25,
+                message: "Authorizing privileged cleanup targets...".to_string(),
+                current_item: Some("storaged-helper".to_string()),
+            },
+        );
+        let plan_json = serde_json::to_string(&exec_plan).map_err(|e| e.to_string())?;
+        let proxy = helper_proxy().await?;
+        let res_json: String = proxy
+            .call(
+                "ExecutePlan",
+                &(plan_json, exec_plan.plan_digest.clone(), true),
+            )
+            .await
+            .map_err(format_dbus_error)?;
+        let root_res: CleanupExecutionResult =
+            serde_json::from_str(&res_json).map_err(|e| e.to_string())?;
+        executed_items += root_res.executed_items;
+        reclaimed_bytes_estimated =
+            reclaimed_bytes_estimated.saturating_add(root_res.reclaimed_bytes_estimated);
+        messages.extend(root_res.messages);
+    }
+
+    let user_items: Vec<_> = exec_plan
+        .items
+        .iter()
+        .filter(|i| !i.requires_root)
+        .cloned()
+        .collect();
+    let total_user = user_items.len().max(1);
+    let env = CleanupScanEnv::from_process_env();
+    let allowed_roots = allowed_user_cleanup_roots(&env);
+
+    for (idx, item) in user_items.iter().enumerate() {
+        let pct = 40 + (((idx + 1) * 55) / total_user) as u8;
+        let _ = app.emit(
+            "cleanup-progress",
+            CleanupProgressEvent {
+                percent: pct.min(95),
+                message: format!("Cleaning {}", item.path),
+                current_item: Some(item.path.clone()),
+            },
+        );
+        let p = PathBuf::from(&item.path);
+        let roots = allowed_roots.clone();
+        let removed = tokio::task::spawn_blocking(move || {
+            if p.exists() {
+                clear_directory_contents_checked(&p, &roots)
+            } else {
+                Ok(0)
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        executed_items += 1;
+        reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
+        messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
+    }
+
+    let _ = app.emit(
+        "cleanup-progress",
+        CleanupProgressEvent {
+            percent: 100,
+            message: "Cleanup complete".to_string(),
+            current_item: None,
+        },
+    );
+
+    Ok(CleanupExecutionResult {
+        plan_digest: exec_plan.plan_digest,
+        executed_items,
+        reclaimed_bytes_estimated,
+        messages,
+    })
+}
+
+#[tauri::command]
+pub async fn start_analyze(
+    app: AppHandle,
+    state: State<'_, GuiState>,
+    path: String,
+    options: ScanOptionsDto,
+) -> Result<ScanReport, String> {
+    let force_refresh = options.force_refresh.unwrap_or(false);
+    let canon = std::fs::canonicalize(&path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.clone());
+    let cache_key = format!(
+        "{}:{}:{}",
+        canon,
+        options.one_file_system,
+        options.excludes.join(",")
+    );
+
+    if !force_refresh {
+        if let Some(cached) = state.analyze_cache.lock().await.get(&cache_key).cloned() {
+            let total_entries = cached.tree.file_count.saturating_add(cached.tree.dir_count);
+            let _ = app.emit(
+                "analyze-progress",
+                AnalyzeProgressEvent {
+                    path: canon.clone(),
+                    files_seen: cached.tree.file_count,
+                    entries_seen: total_entries,
+                    files_total: Some(total_entries),
+                    bytes_seen: cached.total_scanned_bytes,
+                    bytes_total: Some(cached.total_scanned_bytes),
+                    percent: Some(100.0),
+                },
+            );
+            return Ok(cached);
+        }
+    }
+
+    let counters = Arc::new(ScanProgressCounters::default());
+    {
+        let cache = state.analyze_cache.lock().await;
+        if let Some(prev) = cache.get(&cache_key) {
+            let prev_entries = prev.tree.file_count.saturating_add(prev.tree.dir_count);
+            if prev_entries > 0 {
+                counters
+                    .estimated_entries
+                    .store(prev_entries, Ordering::Relaxed);
+            }
+            if prev.total_scanned_bytes > 0 {
+                counters
+                    .estimated_bytes
+                    .store(prev.total_scanned_bytes, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let counters_poll = counters.clone();
+    let app_poll = app.clone();
+    let path_poll = canon.clone();
+
+    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+    let poll_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(80));
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    let files_seen = counters_poll.files_seen.load(Ordering::Relaxed);
+                    let entries_seen = counters_poll.entries_seen.load(Ordering::Relaxed);
+                    let bytes_seen = counters_poll.bytes_seen.load(Ordering::Relaxed);
+                    let est_entries = counters_poll.estimated_entries.load(Ordering::Relaxed);
+                    let est_bytes = counters_poll.estimated_bytes.load(Ordering::Relaxed);
+
+                    let percent = if est_entries > 0 {
+                        Some(((entries_seen as f64 / est_entries as f64) * 100.0).clamp(0.0, 99.0))
+                    } else if est_bytes > 0 {
+                        Some(((bytes_seen as f64 / est_bytes as f64) * 100.0).clamp(0.0, 99.0))
+                    } else {
+                        None
+                    };
+
+                    let _ = app_poll.emit("analyze-progress", AnalyzeProgressEvent {
+                        path: path_poll.clone(),
+                        files_seen,
+                        entries_seen,
+                        files_total: (est_entries > 0).then_some(est_entries),
+                        bytes_seen,
+                        bytes_total: (est_bytes > 0).then_some(est_bytes),
+                        percent,
+                    });
+                }
+                _ = &mut done_rx => break,
+            }
+        }
+    });
+
+    let scan_opts = ScanOptions {
+        root: PathBuf::from(&canon),
+        one_file_system: options.one_file_system,
+        apparent_size: options.apparent_size,
+        excludes: options.excludes,
+        follow_symlinks: false,
+    };
+
+    let report_res =
+        tokio::task::spawn_blocking(move || scan_path_with_progress(&scan_opts, Some(&counters)))
+            .await
+            .map_err(|e| e.to_string())?;
+
+    let _ = done_tx.send(());
+    let _ = poll_handle.await;
+
+    let report = report_res.map_err(|e| e.to_string())?;
+    let total_entries = report.tree.file_count.saturating_add(report.tree.dir_count);
+    let _ = app.emit(
+        "analyze-progress",
+        AnalyzeProgressEvent {
+            path: report.root.clone(),
+            files_seen: report.tree.file_count,
+            entries_seen: total_entries,
+            files_total: Some(total_entries),
+            bytes_seen: report.total_scanned_bytes,
+            bytes_total: Some(report.total_scanned_bytes),
+            percent: Some(100.0),
+        },
+    );
+
+    state
+        .analyze_cache
+        .lock()
+        .await
+        .insert(cache_key, report.clone());
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn trash_analyzer_path(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let canonical = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
+        if is_protected_analyzer_path(&canonical) {
+            return Err(format!(
+                "Guardrail blocked deleting protected system path `{}`",
+                canonical.display()
+            ));
+        }
+        trash::delete(&canonical).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn delete_analyzer_path(path: String) -> Result<u64, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut extra_protected = Vec::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            let h = PathBuf::from(&home);
+            extra_protected.push(h.join(".local/share"));
+            extra_protected.push(h.join(".local"));
+            extra_protected.push(h);
+        }
+        delete_analyzer_path_checked(Path::new(&path), &extra_protected).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_apps(scope: String) -> Result<Vec<InstalledApp>, String> {
+    let apps = tokio::task::spawn_blocking(|| {
+        let env = AppDiscoveryEnv::from_process_env();
+        discover_installed_apps(&env)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let filtered = match scope.as_str() {
+        "all" => apps,
+        "explicit" => apps.into_iter().filter(|a| a.is_explicit).collect(),
+        "aur" => apps
+            .into_iter()
+            .filter(|a| a.source == AppSourceKind::AurForeign)
+            .collect(),
+        "local" => apps
+            .into_iter()
+            .filter(|a| a.source == AppSourceKind::LocalDesktop)
+            .collect(),
+        _ => apps.into_iter().filter(|a| a.is_gui_app).collect(),
+    };
+
+    Ok(filtered)
+}
+
+#[tauri::command]
+pub async fn app_action(action: String, pkg: String) -> Result<String, String> {
+    let apps = tokio::task::spawn_blocking(|| {
+        let env = AppDiscoveryEnv::from_process_env();
+        discover_installed_apps(&env)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let app = apps
+        .into_iter()
+        .find(|a| {
+            a.id == pkg
+                || a.package_name.as_deref() == Some(pkg.as_str())
+                || a.name.eq_ignore_ascii_case(&pkg)
+        })
+        .ok_or_else(|| format!("Application `{pkg}` not found"))?;
+
+    match action.as_str() {
+        "clean_cache" => {
+            let paths = app.cache_paths.clone();
+            let (cnt, freed) = tokio::task::spawn_blocking(move || {
+                let env = AppDiscoveryEnv::from_process_env();
+                clear_app_paths_checked(&paths, &env)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Cleared {cnt} cache directory(s), freed {freed} bytes"
+            ))
+        }
+        "clean_storage" => {
+            let mut paths = app.cache_paths.clone();
+            paths.extend(app.storage_paths.clone());
+            let (cnt, freed) = tokio::task::spawn_blocking(move || {
+                let env = AppDiscoveryEnv::from_process_env();
+                clear_app_paths_checked(&paths, &env)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Cleared {cnt} storage/cache path(s), freed {freed} bytes"
+            ))
+        }
+        "uninstall" => {
+            if app.is_protected {
+                return Err(format!(
+                    "Guardrail blocked uninstalling protected system package `{}`",
+                    app.package_name.as_deref().unwrap_or(&app.name)
+                ));
+            }
+            let mut msgs = Vec::new();
+            match app.source {
+                AppSourceKind::PacmanRepo | AppSourceKind::AurForeign => {
+                    if let Some(ref pkg_name) = app.package_name {
+                        validate_pacman_package_name(pkg_name).map_err(|e| e.to_string())?;
+                        enum HelperOutcome {
+                            Ok(String),
+                            FallbackPkexec,
+                        }
+                        let outcome = match helper_proxy().await {
+                            Ok(proxy) => match proxy
+                                .call::<_, _, String>("RemovePackage", &(pkg_name.clone(), true))
+                                .await
+                            {
+                                Ok(msg) => HelperOutcome::Ok(msg),
+                                Err(zbus::Error::MethodError(ref name, _, _))
+                                    if matches!(
+                                        name.as_str(),
+                                        "org.freedesktop.DBus.Error.UnknownMethod"
+                                            | "org.freedesktop.DBus.Error.ServiceUnknown"
+                                            | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                                    ) =>
+                                {
+                                    HelperOutcome::FallbackPkexec
+                                }
+                                Err(e) => return Err(format_dbus_error(e)),
+                            },
+                            Err(err)
+                                if err.contains("Helper1 D-Bus proxy error")
+                                    || err.contains("not installed") =>
+                            {
+                                HelperOutcome::FallbackPkexec
+                            }
+                            Err(err) => return Err(err),
+                        };
+
+                        let msg = match outcome {
+                            HelperOutcome::Ok(m) => m,
+                            HelperOutcome::FallbackPkexec => {
+                                let out = tokio::process::Command::new("/usr/bin/pkexec")
+                                    .args([
+                                        "/usr/bin/pacman",
+                                        "-Rns",
+                                        "--noconfirm",
+                                        "--",
+                                        pkg_name,
+                                    ])
+                                    .output()
+                                    .await
+                                    .map_err(|e| format!("Failed to run pkexec pacman: {e}"))?;
+                                match out.status.code() {
+                                    Some(0) => {
+                                        format!("Removed package `{pkg_name}` via pacman -Rns")
+                                    }
+                                    Some(126) => {
+                                        return Err("Authentication cancelled by user.".to_string());
+                                    }
+                                    Some(127) => {
+                                        return Err(
+                                            "Polkit authorization failed or no authentication agent is running."
+                                                .to_string(),
+                                        );
+                                    }
+                                    _ => {
+                                        let stderr =
+                                            String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                        return Err(if stderr.is_empty() {
+                                            format!("pacman -Rns failed for `{pkg_name}`")
+                                        } else {
+                                            stderr
+                                        });
+                                    }
+                                }
+                            }
+                        };
+                        msgs.push(msg);
+                    }
+                }
+                AppSourceKind::Flatpak => {
+                    if let Some(ref app_id) = app.package_name {
+                        validate_flatpak_app_id(app_id).map_err(|e| e.to_string())?;
+                        let out = tokio::process::Command::new("/usr/bin/flatpak")
+                            .args(["uninstall", "-y", "--delete-data", app_id])
+                            .output()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if !out.status.success() {
+                            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+                        }
+                        msgs.push(format!("Uninstalled Flatpak `{app_id}`"));
+                    }
+                }
+                AppSourceKind::LocalDesktop => {
+                    let local_paths = app.local_artifact_paths.clone();
+                    let (cnt, _) = tokio::task::spawn_blocking(move || {
+                        let env = AppDiscoveryEnv::from_process_env();
+                        clear_app_paths_checked(&local_paths, &env)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                    msgs.push(format!("Removed {cnt} local artifact(s)"));
+                }
+            }
+
+            let mut user_paths = app.cache_paths.clone();
+            user_paths.extend(app.storage_paths.clone());
+            if !user_paths.is_empty() {
+                let (cnt, freed) = tokio::task::spawn_blocking(move || {
+                    let env = AppDiscoveryEnv::from_process_env();
+                    clear_app_paths_checked(&user_paths, &env)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                msgs.push(format!("Removed {cnt} user path(s) ({freed} bytes)"));
+            }
+            Ok(msgs.join("; "))
+        }
+        other => Err(format!("Unknown app action `{other}`")),
+    }
+}
+
+fn normalize_hex_color(raw: &str) -> Option<String> {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{}", hex.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ThemeSeedInfo {
+    pub hex: String,
+    pub source: String,
+}
+
+fn detect_system_theme_seed() -> Option<ThemeSeedInfo> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+
+    let caelestia_scheme = home.join(".local/state/caelestia/scheme.json");
+    if let Ok(raw) = std::fs::read_to_string(&caelestia_scheme) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(hex) = val
+                .pointer("/colours/primary_paletteKeyColor")
+                .or_else(|| val.pointer("/colours/primary"))
+                .and_then(|v| v.as_str())
+                .and_then(normalize_hex_color)
+            {
+                return Some(ThemeSeedInfo {
+                    hex,
+                    source: "caelestia".to_string(),
+                });
+            }
+        }
+    }
+
+    let wal_colors = home.join(".cache/wal/colors.json");
+    if let Ok(raw) = std::fs::read_to_string(&wal_colors) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(hex) = val
+                .pointer("/colors/color4")
+                .or_else(|| val.pointer("/special/accent"))
+                .and_then(|v| v.as_str())
+                .and_then(normalize_hex_color)
+            {
+                return Some(ThemeSeedInfo {
+                    hex,
+                    source: "pywal".to_string(),
+                });
+            }
+        }
+    }
+
+    let matugen_colors = home.join(".config/matugen/colors.json");
+    if let Ok(raw) = std::fs::read_to_string(&matugen_colors) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(hex) = val
+                .pointer("/colors/dark/primary")
+                .or_else(|| val.pointer("/primary"))
+                .and_then(|v| v.as_str())
+                .and_then(normalize_hex_color)
+            {
+                return Some(ThemeSeedInfo {
+                    hex,
+                    source: "matugen".to_string(),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+#[tauri::command]
+pub fn read_system_theme_seed() -> Option<String> {
+    detect_system_theme_seed().map(|s| s.hex)
+}
+
+#[tauri::command]
+pub fn read_system_theme_info() -> Option<ThemeSeedInfo> {
+    detect_system_theme_seed()
+}
+
+#[tauri::command]
+pub async fn read_dot_hidden(dir: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = Path::new(&dir).join(".hidden");
+        let Ok(raw) = std::fs::read_to_string(p) else {
+            return Vec::new();
+        };
+        raw.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(ToString::to_string)
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_entry_metadata(path: String) -> Result<EntryMetadataDto, String> {
+    tokio::task::spawn_blocking(move || read_entry_metadata(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn restore_trashed_paths(paths: Vec<String>) -> Result<usize, String> {
+    tokio::task::spawn_blocking(move || {
+        let targets: std::collections::HashSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let all_items = trash::os_limited::list().map_err(|e| format!("Trash list error: {e}"))?;
+        let mut selected_by_path: HashMap<PathBuf, trash::TrashItem> = HashMap::new();
+        for item in all_items {
+            let orig = item.original_path();
+            if targets.contains(&orig) {
+                selected_by_path
+                    .entry(orig)
+                    .and_modify(|existing| {
+                        if item.time_deleted > existing.time_deleted {
+                            *existing = item.clone();
+                        }
+                    })
+                    .or_insert(item);
+            }
+        }
+        let to_restore: Vec<trash::TrashItem> = selected_by_path.into_values().collect();
+        let count = to_restore.len();
+        if count == 0 {
+            return Err("No matching items found in FreeDesktop Trash to undo".to_string());
+        }
+        trash::os_limited::restore_all(to_restore)
+            .map_err(|e| format!("Failed to restore trashed item(s): {e}"))?;
+        Ok(count)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_open_with_apps(path: String) -> Result<OpenWithResponse, String> {
+    tokio::task::spawn_blocking(move || list_open_with_apps_for_path(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_path_with_app(
+    path: String,
+    desktop_id: String,
+    set_default: bool,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        open_path_with_desktop_app(Path::new(&path), &desktop_id, set_default)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_path_with_command(
+    path: String,
+    program: String,
+    args: Vec<String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        open_path_with_custom_command(Path::new(&path), &program, args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn reveal_in_file_manager(path: String) -> Result<(), String> {
+    reveal_path_in_file_manager(Path::new(&path)).await
+}
+
+#[tauri::command]
+pub async fn open_terminal_here(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || open_terminal_at_path(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn copy_text(text: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || copy_text_wayland(&text))
+        .await
+        .map_err(|e| e.to_string())?
+}

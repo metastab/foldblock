@@ -1,0 +1,88 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  ActionPlan,
+  AnalyzeProgressEvent,
+  BlockDevice,
+  BtrfsStatus,
+  CleanupExecutionResult,
+  CleanupProgressEvent,
+  EntryMetadataDto,
+  InstalledApp,
+  OpenWithResponse,
+  OverviewSnapshot,
+  ScanOptionsDto,
+  ScanReport,
+  SmartHealth,
+  SysfsDeviceInfo,
+  ThemeSeedInfo,
+} from "./types";
+
+export const api = {
+  getOverview: () => invoke<OverviewSnapshot>("get_overview"),
+  listDevices: () => invoke<BlockDevice[]>("list_devices"),
+  getDeviceSysfs: (kname: string) => invoke<SysfsDeviceInfo>("get_device_sysfs", { kname }),
+  readDeviceSmart: (deviceOrUuid: string) =>
+    invoke<SmartHealth>("read_device_smart", { deviceOrUuid }),
+  deviceAction: (action: string, target: string, passphrase?: string) =>
+    invoke<string>("device_action", { action, target, passphrase: passphrase ?? null }),
+  getBtrfsStatus: (mount?: string) =>
+    invoke<BtrfsStatus>("get_btrfs_status", { mount: mount ?? null }),
+  btrfsAction: (
+    action: string,
+    mount: string,
+    opts?: { dusage?: number; description?: string; snapId?: number }
+  ) =>
+    invoke<string>("btrfs_action", {
+      action,
+      mount,
+      dusage: opts?.dusage ?? null,
+      description: opts?.description ?? null,
+      snapId: opts?.snapId ?? null,
+    }),
+  scanCleanup: () => invoke<ActionPlan>("scan_cleanup"),
+  executeCleanup: (planDigest: string, selectedIds: string[]) =>
+    invoke<CleanupExecutionResult>("execute_cleanup", { planDigest, selectedIds }),
+  startAnalyze: (path: string, options: ScanOptionsDto) =>
+    invoke<ScanReport>("start_analyze", { path, options }),
+  trashAnalyzerPath: (path: string) => invoke<void>("trash_analyzer_path", { path }),
+  deleteAnalyzerPath: (path: string) => invoke<number>("delete_analyzer_path", { path }),
+  readDotHidden: (dir: string) => invoke<string[]>("read_dot_hidden", { dir }),
+  getEntryMetadata: (path: string) =>
+    invoke<EntryMetadataDto>("get_entry_metadata", { path }),
+  restoreTrashedPaths: (paths: string[]) =>
+    invoke<number>("restore_trashed_paths", { paths }),
+  listOpenWithApps: (path: string) =>
+    invoke<OpenWithResponse>("list_open_with_apps", { path }),
+  openPathWithApp: (path: string, desktopId: string, setDefault: boolean) =>
+    invoke<void>("open_path_with_app", { path, desktopId, setDefault }),
+  openPathWithCommand: (path: string, program: string, args: string[]) =>
+    invoke<void>("open_path_with_command", { path, program, args }),
+  revealInFileManager: (path: string) =>
+    invoke<void>("reveal_in_file_manager", { path }),
+  openTerminalHere: (path: string) =>
+    invoke<void>("open_terminal_here", { path }),
+  copyText: (text: string) => invoke<void>("copy_text", { text }),
+  listApps: (scope: string) => invoke<InstalledApp[]>("list_apps", { scope }),
+  appAction: (action: "clean_cache" | "clean_storage" | "uninstall", pkg: string) =>
+    invoke<string>("app_action", { action, pkg }),
+  readSystemThemeSeed: () => invoke<string | null>("read_system_theme_seed"),
+  readSystemThemeInfo: () => invoke<ThemeSeedInfo | null>("read_system_theme_info"),
+
+  onAnalyzeProgress: (cb: (ev: AnalyzeProgressEvent) => void): Promise<UnlistenFn> =>
+    listen<AnalyzeProgressEvent>("analyze-progress", (e) => cb(e.payload)),
+  onCleanupProgress: (cb: (ev: CleanupProgressEvent) => void): Promise<UnlistenFn> =>
+    listen<CleanupProgressEvent>("cleanup-progress", (e) => cb(e.payload)),
+};
+
+export function formatBytesIec(bytes: number): string {
+  const KIB = 1024;
+  const MIB = KIB * 1024;
+  const GIB = MIB * 1024;
+  const TIB = GIB * 1024;
+  if (bytes >= TIB) return `${(bytes / TIB).toFixed(1)} TiB`;
+  if (bytes >= GIB) return `${(bytes / GIB).toFixed(1)} GiB`;
+  if (bytes >= MIB) return `${Math.round(bytes / MIB)} MiB`;
+  if (bytes >= KIB) return `${Math.round(bytes / KIB)} KiB`;
+  return `${bytes} B`;
+}

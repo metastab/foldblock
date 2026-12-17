@@ -1,0 +1,14 @@
+[Unit]
+Description=storagemgr unprivileged user telemetry daemon
+Documentation=man:storagectl(1)
+After=dbus.socket
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/storagemgr/storaged-user
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=default.target

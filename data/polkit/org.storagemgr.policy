@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>storagemgr</vendor>
+  <vendor_url>https://example.invalid/storage-mgr</vendor_url>
+
+  <action id="org.storagemgr.diagnostics.read">
+    <description>Read privileged storage diagnostics</description>
+    <message>Authentication is required to inspect SMART health, Btrfs usage, or cleanup dry-runs</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.storagemgr.btrfs.snapshot.create">
+    <description>Create a Btrfs or Snapper snapshot</description>
+    <message>Authentication is required to create a system snapshot</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.storagemgr.btrfs.maintain">
+    <description>Run Btrfs maintenance or prune system caches</description>
+    <message>Authentication is required to run Btrfs scrub/balance or prune system caches</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.storagemgr.btrfs.snapshot.delete">
+    <description>Delete a Btrfs or Snapper snapshot</description>
+    <message>Authentication is required to delete a snapshot or subvolume</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.storagemgr.device.destructive">
+    <description>Perform destructive block device operations</description>
+    <message>Authentication is required to perform destructive storage device operations</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.storagemgr.package.remove">
+    <description>Uninstall a system or AUR package</description>
+    <message>Authentication is required to uninstall a system package</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

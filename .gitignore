@@ -1,0 +1,6 @@
+/target/
+/packaging/pkg/
+/packaging/src/
+/packaging/*.pkg.tar*
+/crates/storage-gui/node_modules/
+/crates/storage-gui/dist/
