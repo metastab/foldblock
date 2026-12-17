@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install system build & lint dependencies
         run: |
@@ -40,7 +40,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust toolchain (no Node.js / no WebKitGTK)
         uses: dtolnay/rust-toolchain@stable
@@ -94,7 +94,7 @@ jobs:
         run: bash packaging/cli/build-cli-tarball.sh "${{ steps.ver.outputs.version }}"
 
       - name: Upload CLI tarball artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: foldblock-cli-tarball
           path: |
@@ -108,7 +108,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release version
         id: ver
@@ -133,7 +133,7 @@ jobs:
             bash packaging/appimage/build-appimage.sh "${{ steps.ver.outputs.version }}"
 
       - name: Upload GUI AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: foldblock-gui-appimage
           path: |
@@ -149,7 +149,7 @@ jobs:
       image: archlinux:base-devel
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Arch build dependencies & create builder user
         run: |
@@ -182,7 +182,7 @@ jobs:
           )
 
       - name: Upload Arch split packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: foldblock-arch-pkgs
           path: |
@@ -199,7 +199,7 @@ jobs:
       contents: write
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-artifacts
           merge-multiple: true
@@ -214,7 +214,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Publish Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             release-artifacts/*.tar.gz
