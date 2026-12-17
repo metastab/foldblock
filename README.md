@@ -19,7 +19,7 @@
 
 ---
 
-## 🛠️ Technologies Used
+## <img src="data/icons/readme/tech.svg" width="24" height="24" align="absmiddle" alt="" /> Technologies Used
 
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
@@ -36,7 +36,7 @@
   <img src="https://img.shields.io/badge/systemd-201A26?style=for-the-badge&logo=systemd&logoColor=white" alt="systemd" />
 </p>
 
-## ✨ What It Includes
+## <img src="data/icons/readme/features.svg" width="24" height="24" align="absmiddle" alt="" /> What It Includes
 
 - **Overview:** Mounted filesystem health, space left, inode telemetry, and quick jump to disk analysis.
 - **Devices:** Drive hierarchy, SMART/NVMe health, SSD TRIM check, and mount/unlock/eject controls.
@@ -48,7 +48,7 @@
 
 ---
 
-## 📦 What to Download
+## <img src="data/icons/readme/download.svg" width="24" height="24" align="absmiddle" alt="" /> What to Download
 
 Head to the **[Latest Release](https://github.com/metastab/foldblock/releases/latest)** page and pick the option that matches your system:
 
@@ -63,7 +63,7 @@ Head to the **[Latest Release](https://github.com/metastab/foldblock/releases/la
 
 ---
 
-## 🚀 How to Run
+## <img src="data/icons/readme/run.svg" width="24" height="24" align="absmiddle" alt="" /> How to Run
 
 ### Option 1: Portable AppImage (Any Linux Distro)
 
@@ -120,7 +120,7 @@ foldblock-tui
 
 ---
 
-## 💡 Good to Know
+## <img src="data/icons/readme/tips.svg" width="24" height="24" align="absmiddle" alt="" /> Good to Know
 
 - **Password Prompts:** Privileged actions (such as uninstalling system packages, SMART checks, or Btrfs maintenance) use your desktop Polkit agent if one is active (e.g. `hyprpolkitagent` or `plasma-polkit-agent`). If your desktop does not have a Polkit agent running, Foldblock automatically displays an in-app password dialog.
 - **Hyprland & Waybar:** Ready-to-use snippets are included in [examples/hyprland-gui.conf](examples/hyprland-gui.conf), [examples/hyprland-picker.sh](examples/hyprland-picker.sh), and [examples/waybar.json](examples/waybar.json).
@@ -143,7 +143,7 @@ cargo build --workspace --release
 
 ---
 
-## 🐛 Reporting Bugs
+## <img src="data/icons/readme/bugs.svg" width="24" height="24" align="absmiddle" alt="" /> Reporting Bugs
 
 Found a bug or hit an issue on your system? Please **[open an issue](https://github.com/metastab/foldblock/issues/new)** after quickly checking existing issues.
 
