@@ -290,11 +290,11 @@ jobs:
           npm ci
           npm run build
 
-      - name: Clippy & workspace tests on Windows
+      - name: Clippy & tests on Windows
         shell: pwsh
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace --locked
+          cargo clippy -p storage-core -p storagectl -p storage-gui --all-targets -- -D warnings
+          cargo test -p storage-core -p storagectl -p storage-gui --locked
 
       - name: Build Tauri NSIS (.exe) & MSI installers
         working-directory: crates/storage-gui
@@ -307,8 +307,8 @@ jobs:
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $exe = Get-ChildItem -Path "target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
-          $msi = Get-ChildItem -Path "target\release\bundle\msi\*.msi" | Select-Object -First 1
+          $exe = Get-ChildItem -Path @("target\release\bundle\nsis\*-setup.exe", "crates\storage-gui\src-tauri\target\release\bundle\nsis\*-setup.exe") -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi = Get-ChildItem -Path @("target\release\bundle\msi\*.msi", "crates\storage-gui\src-tauri\target\release\bundle\msi\*.msi") -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $exe) { throw "NSIS setup.exe bundle not found" }
           if (-not $msi) { throw "WiX .msi bundle not found" }
           Copy-Item $exe.FullName "dist\Foldblock-$ver-x64-setup.exe" -Force

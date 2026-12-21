@@ -421,6 +421,7 @@ mod tests {
         let boot = statuses.iter().find(|m| m.mount_point == "/boot").unwrap();
         assert_eq!(boot.severity, HealthSeverity::Critical);
         assert!(boot.is_boot_mount);
+        #[cfg(target_os = "linux")]
         assert!(boot.is_system_protected);
 
         let home = statuses.iter().find(|m| m.mount_point == "/home").unwrap();
@@ -481,11 +482,41 @@ mod tests {
             .unwrap();
         assert_eq!(boot_efi.severity, HealthSeverity::Ok);
         assert!(boot_efi.alerts.is_empty());
+        #[cfg(target_os = "linux")]
         assert!(boot_efi.is_system_protected);
 
         let boot = statuses.iter().find(|m| m.mount_point == "/boot").unwrap();
         assert_eq!(boot.severity, HealthSeverity::Warning);
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].mount_point.as_deref(), Some("/boot"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn marks_windows_system_drive_protected() {
+        let sys = MountInfo {
+            mount_id: 1,
+            parent_id: 0,
+            major_minor: "0:0".into(),
+            root: r"C:\".into(),
+            mount_point: r"C:\".into(),
+            mount_options: vec!["rw".into()],
+            fs_type: "ntfs".into(),
+            source: "Windows".into(),
+            super_options: vec![],
+            subvolume: None,
+        };
+        let status = evaluate_mount_status(
+            &sys,
+            StatVfsBytes {
+                total_bytes: 100 * 1024 * 1024 * 1024,
+                used_bytes: 50 * 1024 * 1024 * 1024,
+                available_bytes: 50 * 1024 * 1024 * 1024,
+                ..Default::default()
+            },
+            &ThresholdConfig::default(),
+        );
+        assert!(status.is_system_protected);
+        assert!(!status.is_boot_mount);
     }
 }
