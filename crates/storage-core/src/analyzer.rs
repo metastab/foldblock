@@ -29,8 +29,6 @@ use jwalk::WalkDir;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, StorageError};
-#[cfg(not(target_os = "windows"))]
-use crate::mountinfo::read_proc_mountinfo;
 use crate::mountinfo::statvfs_bytes;
 
 const COMPOUND_TAR_EXTS: &[&str] = &[

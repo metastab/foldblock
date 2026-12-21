@@ -1680,11 +1680,15 @@ pub fn get_initial_scan_path() -> Option<String> {
     let mut i = 1usize;
     while i + 1 < args.len() {
         if args[i] == "--scan" {
-            let mut p = args[i + 1].clone();
+            let p = args[i + 1].clone();
             #[cfg(target_os = "windows")]
-            if p.len() == 2 && p.as_bytes()[0].is_ascii_alphabetic() && p.as_bytes()[1] == b':' {
-                p.push('\\');
-            }
+            let p =
+                if p.len() == 2 && p.as_bytes()[0].is_ascii_alphabetic() && p.as_bytes()[1] == b':'
+                {
+                    format!("{p}\\")
+                } else {
+                    p
+                };
             return Some(p);
         }
         i += 1;
