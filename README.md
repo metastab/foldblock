@@ -2,7 +2,7 @@
   <img src="data/icons/hicolor/scalable/apps/org.foldblock.App.svg" width="84" height="84" alt="Foldblock logo" />
   <h1>Foldblock</h1>
   <p>
-    <strong>A modern Material 3 disk analyzer, cleanup utility, Btrfs/Snapper manager, and app remover for Linux.</strong><br />
+    <strong>A modern Material 3 disk analyzer, cleanup utility, drive telemetry inspector, and app remover for Linux and Windows.</strong><br />
     Available as a native desktop GUI, an interactive terminal UI (<code>foldblock-tui</code>), and a fast CLI (<code>foldblock-cli</code>).
   </p>
 
@@ -33,18 +33,19 @@
   <img src="https://img.shields.io/badge/Arch_%2F_CachyOS-1793D1?style=for-the-badge&logo=archlinux&logoColor=white" alt="Arch / CachyOS" />
   <img src="https://img.shields.io/badge/Hyprland-58E1FF?style=for-the-badge&logo=hyprland&logoColor=000000" alt="Hyprland" />
   <img src="https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=000000" alt="Linux" />
+  <img src="https://img.shields.io/badge/Windows_10%2F11-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0zIDQuNSAxMS4yIDMuM3Y4LjJIM1Y0LjV6bTkuMi0xLjNMMjEgMnY5LjVoLTguOFYzLjJ6TTMgMTIuNWg4LjJ2OC4yTDMgMTkuNXYtN3ptOS4yIDBIMjFWMjJsLTguOC0xLjJ2LTguM3oiLz48L3N2Zz4%3D" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/systemd-201A26?style=for-the-badge&logo=systemd&logoColor=white" alt="systemd" />
 </p>
 
 ## <img src="data/icons/readme/features.svg" width="24" height="24" align="absmiddle" alt="" /> What It Includes
 
 - **Overview:** Mounted filesystem health, space left, inode telemetry, and quick jump to disk analysis.
-- **Devices:** Drive hierarchy, SMART/NVMe health, SSD TRIM check, and mount/unlock/eject controls.
-- **Btrfs & Snapper:** Subvolumes, compression stats, snapshots, and scrub/balance actions.
-- **Cleanup:** Safe preview & cleanup for package caches, logs, shader caches, and queued build folders.
-- **Analyzer:** Interactive folder treemap & table with fast sorting, extension breakdown, open/reveal actions, and safe delete/trash.
-- **Apps:** Inspect installed apps (Pacman, AUR, Flatpak, local `.desktop`) with cache, user data, and complete uninstall controls.
-- **Adaptive Theme:** Syncs colors automatically with your wallpaper (Caelestia / Matugen / pywal) or custom accent presets.
+- **Devices:** Drive hierarchy, SMART/NVMe health, SSD TRIM check, mount/unlock controls *(Linux)*, and safe eject.
+- **Btrfs & Snapper *(Linux)*:** Subvolumes, compression stats, snapshots, and scrub/balance actions.
+- **Cleanup:** Safe preview & cleanup for package caches, logs, shader caches, Windows Temp / Recycle Bin, and dev/build folders.
+- **Analyzer:** Interactive folder treemap & table with fast sorting, extension breakdown, open/reveal actions, and safe Trash / Recycle Bin or permanent delete.
+- **Apps:** Inspect installed apps (Pacman, AUR, Flatpak, local `.desktop` on Linux; Registry & AppData programs on Windows) with cache, user data, and complete uninstall controls.
+- **Adaptive Theme & Updates:** Syncs colors automatically with your desktop accent/wallpaper (Caelestia / Matugen / pywal on Linux, Windows Accent on Windows) or custom presets, with a built-in GitHub release checker.
 
 ---
 
@@ -54,18 +55,31 @@ Head to the **[Latest Release](https://github.com/metastab/foldblock/releases/la
 
 | What you want | File to download | Best for |
 |---|---|---|
+| **Desktop App (Windows 10 / 11)** | `Foldblock-<ver>-x64-setup.exe` or `.msi` | Native Windows installer (no admin required for setup `.exe`) |
 | **Desktop App (Arch / CachyOS)** | `foldblock-<ver>-x86_64.pkg.tar.zst` | Single-file Arch install (GUI + CLI + TUI + daemons) |
 | **Desktop App (Any Linux Distro)** | `Foldblock-<ver>-x86_64.AppImage` | Quickest way to try without installing |
+| **Terminal Only (Windows 10 / 11)** | `foldblock-cli-<ver>-windows-x86_64.zip` | Portable Windows `foldblock-cli.exe` & `foldblock-tui.exe` |
 | **Terminal Only (Arch / CachyOS)** | `foldblock-cli-<ver>-x86_64.pkg.tar.zst` | Lightweight CLI & TUI with no GUI dependencies |
 | **Terminal Only (Any Linux Distro)** | `foldblock-cli-<ver>-linux-x86_64.tar.gz` | Portable CLI & TUI bundle (`glibc >= 2.35`) |
 
-> **Tip:** You can verify any download with `sha256sum -c SHA256SUMS`.
+> **Tip:** Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
 
 ---
 
 ## <img src="data/icons/readme/run.svg" width="24" height="24" align="absmiddle" alt="" /> How to Run
 
-### Option 1: Portable AppImage (Any Linux Distro)
+### Option 1: Windows 10 / 11
+
+- **Desktop GUI:** Run `Foldblock-<ver>-x64-setup.exe` (or `Foldblock-<ver>-x64.msi`) and launch **Foldblock** from the Start Menu.
+- **Terminal CLI / TUI:** Extract `foldblock-cli-<ver>-windows-x86_64.zip` and run:
+  ```powershell
+  .\foldblock-tui.exe   # Interactive Terminal UI
+  .\foldblock-cli.exe   # CLI commands (--help for options)
+  ```
+
+---
+
+### Option 2: Portable AppImage (Any Linux Distro)
 
 ```bash
 chmod +x Foldblock-*.AppImage
@@ -76,7 +90,7 @@ That's it — no installation or extra setup required.
 
 ---
 
-### Option 2: Arch Linux / CachyOS (Recommended)
+### Option 3: Arch Linux / CachyOS (Recommended on Arch)
 
 Download `foldblock-<ver>-x86_64.pkg.tar.zst` (standalone — includes the GUI, CLI, TUI, and daemons) and install it with one command:
 
@@ -104,7 +118,7 @@ systemctl --user enable --now storaged-user.service
 
 ---
 
-### Option 3: Terminal-Only CLI & TUI
+### Option 4: Terminal-Only CLI & TUI (Linux)
 
 **On Arch / CachyOS:**
 ```bash
@@ -124,7 +138,8 @@ foldblock-tui
 
 ## <img src="data/icons/readme/tips.svg" width="24" height="24" align="absmiddle" alt="" /> Good to Know
 
-- **Password Prompts:** Privileged actions (such as uninstalling system packages, SMART checks, or Btrfs maintenance) use your desktop Polkit agent if one is active (e.g. `hyprpolkitagent` or `plasma-polkit-agent`). If your desktop does not have a Polkit agent running, Foldblock automatically displays an in-app password dialog.
+- **Checking for Updates:** Foldblock caches update checks for 24 hours and notifies you inside the app and TUI footer when a newer release is available. You can trigger a check manually from **Theme → Check for updates** or via `foldblock-cli update --check --open` (set `FOLDBLOCK_NO_UPDATE_CHECK=1` to disable).
+- **Password Prompts (Linux):** Privileged actions (such as uninstalling system packages, SMART checks, or Btrfs maintenance) use your desktop Polkit agent if one is active (e.g. `hyprpolkitagent` or `plasma-polkit-agent`). If your desktop does not have a Polkit agent running, Foldblock automatically displays an in-app password dialog.
 - **Hyprland & Waybar:** Ready-to-use snippets are included in [examples/hyprland-gui.conf](examples/hyprland-gui.conf), [examples/hyprland-picker.sh](examples/hyprland-picker.sh), and [examples/waybar.json](examples/waybar.json).
 
 <details>
@@ -150,7 +165,7 @@ cargo build --workspace --release
 Found a bug or hit an issue on your system? Please **[open an issue](https://github.com/metastab/foldblock/issues/new)** after quickly checking existing issues.
 
 Including these details helps get it fixed fast:
-1. **Release version & install method** (e.g. `v0.1.1` `.pkg.tar.zst`, `.AppImage`, CLI tarball, or local build)
-2. **Distro & desktop / compositor** (e.g. CachyOS + Hyprland, Arch + KDE Plasma, Ubuntu + GNOME)
+1. **Release version & install method** (e.g. `v0.2.0` `.pkg.tar.zst`, `.AppImage`, Windows `.exe`/`.msi`, CLI `.tar.gz`/`.zip`, or local build)
+2. **OS / Distro & desktop** (e.g. Windows 11, CachyOS + Hyprland, Arch + KDE Plasma, Ubuntu + GNOME)
 3. **Steps to reproduce** and what happened vs. what you expected
 4. **Screenshot or error output** (any toast message in the app or terminal output when launched from a terminal)
