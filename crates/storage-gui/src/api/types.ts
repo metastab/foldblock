@@ -176,7 +176,18 @@ export type CleanupTargetKind =
   | "shaders"
   | "temp"
   | "recyclebin"
-  | "devcache";
+  | "devcache"
+  | "browser"
+  | "appcache"
+  | "updates"
+  | "review";
+export type CleanupActionMode =
+  | "clear_dir_contents"
+  | "remove_dir"
+  | "remove_file"
+  | "remove_matching_files"
+  | "empty_recycle_bin"
+  | "external_command";
 export type RiskTier = "low" | "medium" | "high";
 
 export interface CleanupItem {
@@ -188,6 +199,10 @@ export interface CleanupItem {
   command_hint: string;
   requires_root: boolean;
   keep_versions: number | null;
+  user_decides?: boolean;
+  note?: string | null;
+  action_mode?: CleanupActionMode;
+  file_filter?: string | null;
 }
 
 export interface ActionPlan {

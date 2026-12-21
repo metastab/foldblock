@@ -643,11 +643,9 @@ mod imp {
         RawWinUninstallEntry,
     };
     use crate::apps::InstalledApp;
-    use crate::cleanup::{directory_size_bytes, CleanupScanEnv};
+    use crate::cleanup::CleanupScanEnv;
     use crate::error::{Result, StorageError};
-    use crate::model::{
-        BlockDevice, CleanupItem, CleanupTargetKind, MountInfo, RiskTier, SmartHealth,
-    };
+    use crate::model::{BlockDevice, CleanupItem, CleanupTargetKind, MountInfo, SmartHealth};
     use crate::mountinfo::StatVfsBytes;
 
     pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1015,136 +1013,22 @@ $item.InvokeVerb('Eject')
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     }
 
-    fn windows_userprofile() -> Option<PathBuf> {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-    }
-
-    pub fn windows_cleanup_target_dirs(
-        env: &CleanupScanEnv,
-    ) -> Vec<(CleanupTargetKind, &'static str, PathBuf, RiskTier)> {
-        let mut dirs = Vec::new();
-        let temp_dir = std::env::temp_dir();
-        dirs.push((
-            CleanupTargetKind::Temp,
-            "Windows user temporary files (%TEMP%)",
-            temp_dir,
-            RiskTier::Low,
-        ));
-
-        if let Some(local) = windows_local_appdata() {
-            let local_temp = local.join("Temp");
-            if local_temp != std::env::temp_dir() {
-                dirs.push((
-                    CleanupTargetKind::Temp,
-                    "LocalAppData Temp folder",
-                    local_temp,
-                    RiskTier::Low,
-                ));
-            }
-            dirs.push((
-                CleanupTargetKind::Shaders,
-                "NVIDIA DXCache shader cache",
-                local.join(r"NVIDIA\DXCache"),
-                RiskTier::Low,
-            ));
-            dirs.push((
-                CleanupTargetKind::Shaders,
-                "AMD DxCache shader cache",
-                local.join(r"AMD\DxCache"),
-                RiskTier::Low,
-            ));
-            dirs.push((
-                CleanupTargetKind::Shaders,
-                "Direct3D D3DSCache shader cache",
-                local.join("D3DSCache"),
-                RiskTier::Low,
-            ));
-            dirs.push((
-                CleanupTargetKind::DevCache,
-                "Python pip download cache",
-                local.join(r"pip\cache"),
-                RiskTier::Low,
-            ));
-        } else {
-            dirs.push((
-                CleanupTargetKind::Shaders,
-                "Shader cache",
-                env.xdg_cache_home.join("shaders"),
-                RiskTier::Low,
-            ));
-        }
-
-        if let Some(home) = windows_userprofile() {
-            dirs.push((
-                CleanupTargetKind::DevCache,
-                "Cargo registry crate cache",
-                home.join(r".cargo\registry\cache"),
-                RiskTier::Low,
-            ));
-        }
-        dirs
-    }
-
     pub fn windows_allowed_cleanup_roots(env: &CleanupScanEnv) -> Vec<PathBuf> {
-        let mut roots: Vec<PathBuf> = windows_cleanup_target_dirs(env)
-            .into_iter()
-            .map(|(_, _, p, _)| p)
-            .collect();
-        roots.push(env.xdg_cache_home.join("mesa_shader_cache"));
-        roots
+        let wenv = crate::windows_cleanup::WindowsCleanupEnv::from_process_env();
+        crate::windows_cleanup::windows_allowed_parent_roots(env, &wenv)
     }
 
     pub fn scan_windows_cleanup_items(
         targets: &[CleanupTargetKind],
-        env: &CleanupScanEnv,
+        _env: &CleanupScanEnv,
     ) -> Vec<CleanupItem> {
-        let mut items = Vec::new();
-        let candidates = windows_cleanup_target_dirs(env);
-        let mut seen_paths = std::collections::HashSet::new();
-
-        for target in targets {
-            if *target == CleanupTargetKind::RecycleBin {
-                let bytes = query_windows_recycle_bin_bytes();
-                if bytes > 0 {
-                    items.push(CleanupItem {
-                        target: CleanupTargetKind::RecycleBin,
-                        path: "Recycle Bin".to_string(),
-                        description: "Empty Windows Recycle Bin".to_string(),
-                        reclaimable_bytes: bytes,
-                        risk_tier: RiskTier::Medium,
-                        command_hint: "SHEmptyRecycleBinW".to_string(),
-                        requires_root: false,
-                        keep_versions: None,
-                    });
-                }
-                continue;
-            }
-            for (kind, desc, dir, risk) in &candidates {
-                if kind != target {
-                    continue;
-                }
-                let norm = strip_windows_verbatim_prefix(dir);
-                if !seen_paths.insert(norm.clone()) {
-                    continue;
-                }
-                let bytes = directory_size_bytes(&norm);
-                if bytes > 0 {
-                    items.push(CleanupItem {
-                        target: *kind,
-                        path: norm.display().to_string(),
-                        description: (*desc).to_string(),
-                        reclaimable_bytes: bytes,
-                        risk_tier: *risk,
-                        command_hint: format!("Clear contents of {}", norm.display()),
-                        requires_root: false,
-                        keep_versions: None,
-                    });
-                }
-            }
-        }
-        items
+        let wenv = crate::windows_cleanup::WindowsCleanupEnv::from_process_env();
+        let rb_bytes = if targets.contains(&CleanupTargetKind::RecycleBin) {
+            query_windows_recycle_bin_bytes()
+        } else {
+            0
+        };
+        crate::windows_cleanup::scan_windows_cleanup_with_env(targets, &wenv, rb_bytes)
     }
 
     fn query_windows_uninstall_entries() -> Result<Vec<RawWinUninstallEntry>> {

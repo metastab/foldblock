@@ -829,7 +829,7 @@ fn validate_package_removal_guardrail(package_name: &str) -> Result<(), HelperDb
 mod tests {
     use super::*;
     use storage_core::cleanup::build_action_plan;
-    use storage_core::model::{CleanupItem, RiskTier};
+    use storage_core::model::{CleanupActionMode, CleanupItem, RiskTier};
 
     #[test]
     fn helper_plan_validation_rejects_mismatch_and_expiry() {
@@ -842,6 +842,10 @@ mod tests {
             command_hint: "paccache -rk3".to_string(),
             requires_root: true,
             keep_versions: Some(3),
+            user_decides: false,
+            note: None,
+            action_mode: CleanupActionMode::ExternalCommand,
+            file_filter: None,
         };
         let plan = build_action_plan(vec![item], 3, 2000, 600).unwrap();
         let json = serde_json::to_string(&plan).unwrap();

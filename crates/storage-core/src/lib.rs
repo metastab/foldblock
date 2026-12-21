@@ -12,6 +12,8 @@ pub mod snapper;
 pub mod update_check;
 #[cfg(any(target_os = "windows", test))]
 pub mod windows;
+#[cfg(target_os = "windows")]
+pub mod windows_cleanup;
 
 use std::path::Path;
 

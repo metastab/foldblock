@@ -27,19 +27,22 @@ use storage_core::apps::{
 #[cfg(target_os = "linux")]
 use storage_core::apps::{validate_flatpak_app_id, validate_pacman_package_name};
 use storage_core::build_local_snapshot;
+#[cfg(not(target_os = "windows"))]
+use storage_core::cleanup::{allowed_user_cleanup_roots, clear_directory_contents_checked};
 use storage_core::cleanup::{
-    allowed_user_cleanup_roots, build_action_plan, clear_directory_contents_checked,
-    default_cleanup_targets, scan_cleanup_plan, verify_action_plan, CleanupScanEnv,
-    DEFAULT_PLAN_TTL_SECS,
+    build_action_plan, default_cleanup_targets, scan_cleanup_plan, verify_action_plan,
+    CleanupScanEnv, DEFAULT_PLAN_TTL_SECS,
 };
 #[cfg(target_os = "linux")]
 use storage_core::find_blocking_processes;
 #[cfg(target_os = "linux")]
 use storage_core::ipc::{default_user_socket_path, UserDaemonRequest, UserDaemonResponse};
 use storage_core::lsblk::read_lsblk_devices;
+#[cfg(target_os = "linux")]
+use storage_core::model::CleanupTargetKind;
 use storage_core::model::{
-    now_epoch_secs, ActionPlan, BlockDevice, CleanupExecutionResult, CleanupTargetKind,
-    HealthSeverity, MountStatus, SmartHealth, StorageAlert, ThresholdConfig,
+    now_epoch_secs, ActionPlan, BlockDevice, CleanupExecutionResult, HealthSeverity, MountStatus,
+    SmartHealth, StorageAlert, ThresholdConfig,
 };
 #[cfg(target_os = "linux")]
 use storage_core::model::{BtrfsSummary, SnapperSnapshot};
@@ -1475,7 +1478,10 @@ pub async fn execute_cleanup(
         .collect();
     let total_user = user_items.len().max(1);
     let env = CleanupScanEnv::from_process_env();
+    #[cfg(not(target_os = "windows"))]
     let allowed_roots = allowed_user_cleanup_roots(&env);
+    #[cfg(target_os = "windows")]
+    let win_env = storage_core::windows_cleanup::WindowsCleanupEnv::from_process_env();
 
     for (idx, item) in user_items.iter().enumerate() {
         let pct = 40 + (((idx + 1) * 55) / total_user) as u8;
@@ -1488,31 +1494,42 @@ pub async fn execute_cleanup(
             },
         );
         #[cfg(target_os = "windows")]
-        let removed = if item.target == CleanupTargetKind::RecycleBin {
-            tokio::task::spawn_blocking(|| {
-                storage_core::windows::empty_windows_recycle_bin().map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())??
-        } else {
-            let p = PathBuf::from(&item.path);
-            let roots = allowed_roots.clone();
-            tokio::task::spawn_blocking(move || {
-                if p.exists() {
-                    clear_directory_contents_checked(&p, &roots)
-                } else {
-                    Ok(0)
-                }
+        {
+            let item_clone = item.clone();
+            let env_clone = env.clone();
+            let wenv_clone = win_env.clone();
+            let (removed, remaining) = tokio::task::spawn_blocking(move || {
+                storage_core::windows_cleanup::execute_windows_cleanup_item(
+                    &item_clone,
+                    &env_clone,
+                    &wenv_clone,
+                )
             })
             .await
             .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?
-        };
+            .map_err(|e| e.to_string())?;
+            executed_items += 1;
+            reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
+            if remaining > 0 {
+                messages.push(format!(
+                    "{}: cleaned {} ({} skipped/in-use)",
+                    item.path,
+                    storage_core::model::format_bytes_iec(removed),
+                    storage_core::model::format_bytes_iec(remaining)
+                ));
+            } else {
+                messages.push(format!(
+                    "{}: cleaned {}",
+                    item.path,
+                    storage_core::model::format_bytes_iec(removed)
+                ));
+            }
+        }
         #[cfg(not(target_os = "windows"))]
-        let removed = {
+        {
             let p = PathBuf::from(&item.path);
             let roots = allowed_roots.clone();
-            tokio::task::spawn_blocking(move || {
+            let removed = tokio::task::spawn_blocking(move || {
                 if p.exists() {
                     clear_directory_contents_checked(&p, &roots)
                 } else {
@@ -1521,11 +1538,11 @@ pub async fn execute_cleanup(
             })
             .await
             .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?
-        };
-        executed_items += 1;
-        reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
-        messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
+            .map_err(|e| e.to_string())?;
+            executed_items += 1;
+            reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
+            messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
+        }
     }
 
     let _ = app.emit(

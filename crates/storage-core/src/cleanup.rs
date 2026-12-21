@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 
 use crate::btrfs::parse_human_or_bytes;
 use crate::error::{Result, StorageError};
+#[cfg(any(target_os = "linux", test))]
+use crate::model::CleanupActionMode;
 use crate::model::{
     now_epoch_secs, ActionPlan, CleanupItem, CleanupTargetKind, RiskTier, SCHEMA_VERSION,
 };
@@ -106,6 +108,10 @@ pub fn directory_size_bytes(root: &Path) -> u64 {
                 continue;
             };
             if meta.is_symlink() {
+                continue;
+            }
+            #[cfg(target_os = "windows")]
+            if crate::windows::windows_is_reparse_point(&meta) {
                 continue;
             }
             if meta.is_dir() {
@@ -250,6 +256,10 @@ pub fn scan_cleanup_items(
                         command_hint: format!("paccache -rk{keep_versions}"),
                         requires_root: true,
                         keep_versions: Some(keep_versions),
+                        user_decides: false,
+                        note: None,
+                        action_mode: CleanupActionMode::ExternalCommand,
+                        file_filter: None,
                     });
                 }
             }
@@ -270,6 +280,10 @@ pub fn scan_cleanup_items(
                             command_hint: format!("remove contents of {}", dir.display()),
                             requires_root: false,
                             keep_versions: None,
+                            user_decides: false,
+                            note: None,
+                            action_mode: CleanupActionMode::ClearDirContents,
+                            file_filter: None,
                         });
                     }
                 }
@@ -289,6 +303,10 @@ pub fn scan_cleanup_items(
                         command_hint: format!("journalctl --vacuum-size={JOURNAL_KEEP_SIZE_ARG}"),
                         requires_root: true,
                         keep_versions: None,
+                        user_decides: false,
+                        note: None,
+                        action_mode: CleanupActionMode::ExternalCommand,
+                        file_filter: None,
                     });
                 }
             }
@@ -317,6 +335,10 @@ pub fn scan_cleanup_items(
                             command_hint: format!("remove contents of {}", dir.display()),
                             requires_root: false,
                             keep_versions: None,
+                            user_decides: false,
+                            note: None,
+                            action_mode: CleanupActionMode::ClearDirContents,
+                            file_filter: None,
                         });
                     }
                 }
@@ -358,6 +380,10 @@ pub fn default_cleanup_targets() -> Vec<CleanupTargetKind> {
         CleanupTargetKind::Shaders,
         CleanupTargetKind::RecycleBin,
         CleanupTargetKind::DevCache,
+        CleanupTargetKind::Browser,
+        CleanupTargetKind::AppCache,
+        CleanupTargetKind::Updates,
+        CleanupTargetKind::Review,
     ]
 }
 
@@ -525,6 +551,10 @@ mod tests {
             command_hint: "paccache -rk3".to_string(),
             requires_root: true,
             keep_versions: Some(3),
+            user_decides: false,
+            note: None,
+            action_mode: CleanupActionMode::ExternalCommand,
+            file_filter: None,
         };
         let mut plan = build_action_plan(vec![item], 3, 1000, 600).expect("build");
         verify_action_plan(&plan, &plan.plan_digest.clone(), 1200).expect("valid");

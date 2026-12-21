@@ -718,7 +718,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                         for raw in list {
                             let kind = CleanupTargetKind::parse(&raw).ok_or_else(|| {
                                 StorageError::InvalidArgument(format!(
-                                    "unknown cleanup target `{raw}` (expected pacman,aur,journal,shaders)"
+                                    "unknown cleanup target `{raw}` (expected pacman,aur,journal,shaders on Linux or temp,shaders,recyclebin,devcache,browser,appcache,updates,review on Windows)"
                                 ))
                             })?;
                             out.push(kind);

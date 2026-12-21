@@ -299,6 +299,14 @@ pub enum CleanupTargetKind {
     RecycleBin,
     #[cfg(target_os = "windows")]
     DevCache,
+    #[cfg(target_os = "windows")]
+    Browser,
+    #[cfg(target_os = "windows")]
+    AppCache,
+    #[cfg(target_os = "windows")]
+    Updates,
+    #[cfg(target_os = "windows")]
+    Review,
 }
 
 impl CleanupTargetKind {
@@ -314,6 +322,14 @@ impl CleanupTargetKind {
             Self::RecycleBin => "recyclebin",
             #[cfg(target_os = "windows")]
             Self::DevCache => "devcache",
+            #[cfg(target_os = "windows")]
+            Self::Browser => "browser",
+            #[cfg(target_os = "windows")]
+            Self::AppCache => "appcache",
+            #[cfg(target_os = "windows")]
+            Self::Updates => "updates",
+            #[cfg(target_os = "windows")]
+            Self::Review => "review",
         }
     }
 
@@ -329,6 +345,14 @@ impl CleanupTargetKind {
             "recyclebin" | "recycle_bin" | "recycle-bin" => Some(Self::RecycleBin),
             #[cfg(target_os = "windows")]
             "devcache" | "dev" | "caches" => Some(Self::DevCache),
+            #[cfg(target_os = "windows")]
+            "browser" | "browsers" => Some(Self::Browser),
+            #[cfg(target_os = "windows")]
+            "appcache" | "apps" | "app" => Some(Self::AppCache),
+            #[cfg(target_os = "windows")]
+            "updates" | "update" | "updaters" | "squirrel" => Some(Self::Updates),
+            #[cfg(target_os = "windows")]
+            "review" | "optional" => Some(Self::Review),
             _ => None,
         }
     }
@@ -342,6 +366,18 @@ pub enum RiskTier {
     High,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupActionMode {
+    #[default]
+    ClearDirContents,
+    RemoveDir,
+    RemoveFile,
+    RemoveMatchingFiles,
+    EmptyRecycleBin,
+    ExternalCommand,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupItem {
     pub target: CleanupTargetKind,
@@ -352,6 +388,14 @@ pub struct CleanupItem {
     pub command_hint: String,
     pub requires_root: bool,
     pub keep_versions: Option<u32>,
+    #[serde(default)]
+    pub user_decides: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub action_mode: CleanupActionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_filter: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -16,10 +16,9 @@ use storage_core::apps::{
 #[cfg(target_os = "linux")]
 use storage_core::apps::{validate_flatpak_app_id, validate_pacman_package_name, AppSourceKind};
 use storage_core::build_local_snapshot;
-use storage_core::cleanup::{
-    allowed_user_cleanup_roots, clear_directory_contents_checked, scan_cleanup_plan,
-    verify_action_plan, CleanupScanEnv,
-};
+#[cfg(not(target_os = "windows"))]
+use storage_core::cleanup::{allowed_user_cleanup_roots, clear_directory_contents_checked};
+use storage_core::cleanup::{scan_cleanup_plan, verify_action_plan, CleanupScanEnv};
 use storage_core::error::{Result, StorageError};
 #[cfg(target_os = "linux")]
 use storage_core::find_blocking_processes;
@@ -357,26 +356,46 @@ pub async fn execute_cleanup_plan(
     let _ = interactive;
 
     let env = CleanupScanEnv::from_process_env();
+    #[cfg(not(target_os = "windows"))]
     let allowed_roots = allowed_user_cleanup_roots(&env);
+    #[cfg(target_os = "windows")]
+    let win_env = storage_core::windows_cleanup::WindowsCleanupEnv::from_process_env();
     for item in &plan.items {
         if !item.requires_root {
             #[cfg(target_os = "windows")]
-            if item.target == CleanupTargetKind::RecycleBin {
-                let freed =
-                    tokio::task::spawn_blocking(storage_core::windows::empty_windows_recycle_bin)
-                        .await
-                        .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))??;
-                executed_items += 1;
-                reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(freed);
-                messages.push(format!("Recycle Bin: emptied ({freed} bytes)"));
-                continue;
-            }
-            let p = Path::new(&item.path);
-            if p.exists() {
-                let removed = clear_directory_contents_checked(p, &allowed_roots)?;
+            {
+                let item_clone = item.clone();
+                let env_clone = env.clone();
+                let wenv_clone = win_env.clone();
+                let (removed, remaining) = tokio::task::spawn_blocking(move || {
+                    storage_core::windows_cleanup::execute_windows_cleanup_item(
+                        &item_clone,
+                        &env_clone,
+                        &wenv_clone,
+                    )
+                })
+                .await
+                .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))??;
                 executed_items += 1;
                 reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
-                messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
+                if remaining > 0 {
+                    messages.push(format!(
+                        "{}: cleaned ({removed} bytes, {remaining} bytes skipped/in-use)",
+                        item.path
+                    ));
+                } else {
+                    messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let p = Path::new(&item.path);
+                if p.exists() {
+                    let removed = clear_directory_contents_checked(p, &allowed_roots)?;
+                    executed_items += 1;
+                    reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
+                    messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
+                }
             }
         }
     }
