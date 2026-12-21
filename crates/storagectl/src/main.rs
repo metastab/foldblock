@@ -12,7 +12,7 @@ use crossterm::event::{self, Event, KeyCode};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use storage_core::analyzer::{
     compute_extensions, query_entries, AnalyzeExtReport, AnalyzeListReport, AnalyzeQuery,
-    AnalyzeSort, EntryTypeFilter, ScanOptions,
+    AnalyzeSort, EntryTypeFilter, ScanMode, ScanOptions,
 };
 use storage_core::apps::{
     filter_apps, is_protected_package, sort_apps, AppFilterMode, AppSortMode,
@@ -256,6 +256,23 @@ enum SnapCmd {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ScanModeArg {
+    Auto,
+    Walker,
+    Mft,
+}
+
+impl From<ScanModeArg> for ScanMode {
+    fn from(v: ScanModeArg) -> Self {
+        match v {
+            ScanModeArg::Auto => Self::Auto,
+            ScanModeArg::Walker => Self::Walker,
+            ScanModeArg::Mft => Self::Mft,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum AnalyzeSortArg {
     Size,
     Apparent,
@@ -413,6 +430,9 @@ struct AnalyzeArgs {
     /// Bypass daemon scan cache and rescan disk
     #[arg(long)]
     refresh: bool,
+    /// Scan backend mode (`auto`, `walker`, or Windows-only `mft`)
+    #[arg(long, value_enum, default_value_t = ScanModeArg::Auto)]
+    mode: ScanModeArg,
 }
 
 #[derive(Debug, Subcommand)]
@@ -783,7 +803,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 follow_symlinks: false,
             };
 
-            let report = client::analyze_path(no_daemon, &opts, args.refresh).await?;
+            let report =
+                client::analyze_path_with_mode(no_daemon, &opts, args.mode.into(), args.refresh)
+                    .await?;
             let sort: AnalyzeSort = args.sort.into();
 
             if args.by_ext {
@@ -798,6 +820,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
                     fs_used_bytes: report.fs_used_bytes,
                     unaccounted_bytes: report.unaccounted_bytes,
                     skipped_count: report.skipped_count,
+                    scan_backend: report.scan_backend,
+                    fallback_reason: report.fallback_reason,
+                    elapsed_ms: report.elapsed_ms,
                     extensions,
                 };
                 if json {
@@ -828,6 +853,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
                     fs_used_bytes: report.fs_used_bytes,
                     unaccounted_bytes: report.unaccounted_bytes,
                     skipped_count: report.skipped_count,
+                    scan_backend: report.scan_backend,
+                    fallback_reason: report.fallback_reason,
+                    elapsed_ms: report.elapsed_ms,
                     entries,
                 };
                 if json {

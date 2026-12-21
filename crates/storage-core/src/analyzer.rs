@@ -7,12 +7,31 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "windows")]
+pub mod windows_common;
+#[cfg(target_os = "windows")]
+pub mod windows_mft;
+#[cfg(target_os = "windows")]
+pub mod windows_scan;
+#[cfg(target_os = "windows")]
+pub mod windows_usn;
+#[cfg(target_os = "windows")]
+pub mod windows_walker;
+
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicU8;
+use std::time::Instant;
+
 use globset::{Glob, GlobSet, GlobSetBuilder};
+#[cfg(not(target_os = "windows"))]
 use jwalk::WalkDir;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, StorageError};
-use crate::mountinfo::{read_proc_mountinfo, statvfs_bytes};
+#[cfg(not(target_os = "windows"))]
+use crate::mountinfo::read_proc_mountinfo;
+use crate::mountinfo::statvfs_bytes;
 
 const COMPOUND_TAR_EXTS: &[&str] = &[
     "tar.zst", "tar.gz", "tar.xz", "tar.bz2", "tar.lz4", "tar.lz", "tar.z",
@@ -97,6 +116,23 @@ impl Default for ScanOptions {
     }
 }
 
+fn default_scan_backend() -> String {
+    "walker".to_string()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanMode {
+    /// Windows: NTFS `$MFT` fast-path if volume root & elevated, else fastest parallel walker.
+    /// Linux: always standard walker.
+    #[default]
+    Auto,
+    /// Force standard parallel walker.
+    Walker,
+    /// Windows-only explicit `$MFT` request; falls back to Walker if unavailable.
+    Mft,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsNode {
     pub name: String,
@@ -108,6 +144,10 @@ pub struct FsNode {
     pub dir_count: u64,
     pub mtime_epoch: u64,
     pub extension: Option<String>,
+    #[serde(default)]
+    pub is_hidden: bool,
+    #[serde(default)]
+    pub is_system: bool,
     #[serde(default)]
     pub children: Vec<FsNode>,
 }
@@ -147,6 +187,12 @@ pub struct ScanReport {
     pub unaccounted_bytes: Option<u64>,
     pub skipped_count: u64,
     pub skipped_paths: Vec<String>,
+    #[serde(default = "default_scan_backend")]
+    pub scan_backend: String,
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+    #[serde(default)]
+    pub elapsed_ms: u64,
     pub tree: FsNode,
     pub extensions: Vec<ExtensionStat>,
 }
@@ -192,6 +238,12 @@ pub struct AnalyzeListReport {
     pub fs_used_bytes: Option<u64>,
     pub unaccounted_bytes: Option<u64>,
     pub skipped_count: u64,
+    #[serde(default = "default_scan_backend")]
+    pub scan_backend: String,
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+    #[serde(default)]
+    pub elapsed_ms: u64,
     pub entries: Vec<AnalyzeEntry>,
 }
 
@@ -205,6 +257,12 @@ pub struct AnalyzeExtReport {
     pub fs_used_bytes: Option<u64>,
     pub unaccounted_bytes: Option<u64>,
     pub skipped_count: u64,
+    #[serde(default = "default_scan_backend")]
+    pub scan_backend: String,
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+    #[serde(default)]
+    pub elapsed_ms: u64,
     pub extensions: Vec<ExtensionStat>,
 }
 
@@ -245,6 +303,7 @@ fn build_globset(patterns: &[String]) -> Result<Option<GlobSet>> {
     Ok(Some(set))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn is_excluded(globset: Option<&GlobSet>, rel_path: &Path, file_name: &str) -> bool {
     let Some(gs) = globset else {
         return false;
@@ -289,6 +348,7 @@ fn clean_display_path(path: PathBuf) -> PathBuf {
     crate::windows::strip_windows_verbatim_prefix(&path)
 }
 
+#[cfg(not(target_os = "windows"))]
 struct TempNode {
     name: String,
     path: PathBuf,
@@ -309,6 +369,45 @@ pub struct ScanProgressCounters {
     pub bytes_seen: AtomicU64,
     pub estimated_entries: AtomicU64,
     pub estimated_bytes: AtomicU64,
+    pub cancelled: AtomicBool,
+    #[cfg(target_os = "windows")]
+    backend_code: AtomicU8,
+}
+
+impl ScanProgressCounters {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_backend_hint(&self, backend: &str) {
+        let code = match backend {
+            "mft" => 2,
+            "usn" => 3,
+            "walker" => 1,
+            _ => 0,
+        };
+        self.backend_code.store(code, Ordering::Relaxed);
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn backend_hint(&self) -> Option<&'static str> {
+        match self.backend_code.load(Ordering::Relaxed) {
+            1 => Some("walker"),
+            2 => Some("mft"),
+            3 => Some("usn"),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn backend_hint(&self) -> Option<&'static str> {
+        Some("walker")
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -381,7 +480,7 @@ pub fn delete_analyzer_path_checked(target: &Path, extra_protected: &[PathBuf]) 
     }
 
     let canon_str = canonical.to_string_lossy();
-    if let Ok(mounts) = read_proc_mountinfo() {
+    if let Ok(mounts) = crate::mountinfo::read_proc_mountinfo() {
         if mounts.iter().any(|m| {
             #[cfg(target_os = "windows")]
             {
@@ -411,13 +510,24 @@ pub fn delete_analyzer_path_checked(target: &Path, extra_protected: &[PathBuf]) 
 }
 
 pub fn scan_path(opts: &ScanOptions) -> Result<ScanReport> {
-    scan_path_with_progress(opts, None)
+    scan_path_with_mode(opts, ScanMode::Auto, None)
 }
 
 pub fn scan_path_with_progress(
     opts: &ScanOptions,
     progress: Option<&ScanProgressCounters>,
 ) -> Result<ScanReport> {
+    scan_path_with_mode(opts, ScanMode::Auto, progress)
+}
+
+pub fn scan_path_with_mode(
+    opts: &ScanOptions,
+    mode: ScanMode,
+    progress: Option<&ScanProgressCounters>,
+) -> Result<ScanReport> {
+    let scan_started = Instant::now();
+    #[cfg(not(target_os = "windows"))]
+    let _ = mode;
     let canonical_root = clean_display_path(std::fs::canonicalize(&opts.root).map_err(|e| {
         StorageError::InvalidArgument(format!(
             "cannot resolve scan path `{}`: {e}",
@@ -431,7 +541,7 @@ pub fn scan_path_with_progress(
     let globset = build_globset(&opts.excludes)?;
 
     let root_str = canonical_root.to_string_lossy().into_owned();
-    let mounts = read_proc_mountinfo().unwrap_or_default();
+    let mounts = crate::mountinfo::read_proc_mountinfo().unwrap_or_default();
     let matched_mount = mounts
         .iter()
         .filter(|m| {
@@ -513,6 +623,8 @@ pub fn scan_path_with_progress(
             dir_count: 0,
             mtime_epoch: mtime_secs(&root_meta),
             extension: ext.clone(),
+            is_hidden: false,
+            is_system: false,
             children: Vec::new(),
         };
         let ext_stats = vec![ExtensionStat {
@@ -535,218 +647,275 @@ pub fn scan_path_with_progress(
             unaccounted_bytes: None,
             skipped_count: 0,
             skipped_paths: Vec::new(),
+            scan_backend: default_scan_backend(),
+            fallback_reason: None,
+            elapsed_ms: scan_started.elapsed().as_millis() as u64,
             tree: node,
             extensions: ext_stats,
         });
     }
 
-    let mut arena = vec![TempNode {
-        name: canonical_root
+    #[cfg(target_os = "windows")]
+    {
+        let root_name = canonical_root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| root_str.clone()),
-        path: canonical_root.clone(),
-        is_dir: true,
-        allocated_bytes: 0,
-        apparent_bytes: 0,
-        file_count: 0,
-        dir_count: 0,
-        mtime_epoch: mtime_secs(&root_meta),
-        extension: None,
-        children: Vec::new(),
-    }];
-    let mut path_to_idx: HashMap<PathBuf, usize> = HashMap::new();
-    path_to_idx.insert(canonical_root.clone(), 0);
-
-    #[cfg(target_os = "linux")]
-    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
-    let mut skipped_count: u64 = 0;
-    let mut skipped_paths: Vec<String> = Vec::new();
-
-    let root_for_walk = canonical_root.clone();
-    let glob_for_walk = globset.clone();
-    let one_fs = opts.one_file_system;
-
-    let walker = WalkDir::new(&canonical_root)
-        .follow_links(false)
-        .skip_hidden(false)
-        .sort(true)
-        .process_read_dir(move |_depth, _dir_path, _state, children| {
-            children.retain(|entry_res| {
-                let Ok(entry) = entry_res else {
-                    return true;
-                };
-                let full_path = entry.path();
-                let rel = full_path.strip_prefix(&root_for_walk).unwrap_or(&full_path);
-                let name = entry.file_name().to_string_lossy();
-                if is_excluded(glob_for_walk.as_ref(), rel, &name) {
-                    return false;
+            .unwrap_or_else(|| root_str.clone());
+        let outcome = windows_scan::run_windows_scan(
+            &canonical_root,
+            &root_name,
+            mtime_secs(&root_meta),
+            globset,
+            opts.apparent_size,
+            mode,
+            progress,
+        )?;
+        let (fs_used_bytes, fs_total_bytes, unaccounted_bytes) = if is_mount_root {
+            match statvfs_bytes(&canonical_root) {
+                Ok(st) => {
+                    let unacc = st.used_bytes.saturating_sub(outcome.tree.allocated_bytes);
+                    (Some(st.used_bytes), Some(st.total_bytes), Some(unacc))
                 }
-                if entry.file_type().is_dir() {
-                    if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
-                        #[cfg(target_os = "windows")]
-                        if crate::windows::windows_is_reparse_point(&meta) {
-                            return false;
-                        }
-                        if one_fs {
-                            #[cfg(target_os = "linux")]
-                            if meta.dev() != root_dev {
-                                return false;
-                            }
-                            #[cfg(target_os = "windows")]
-                            if !crate::windows::windows_same_volume(&root_for_walk, &full_path) {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                true
-            });
-        });
-
-    for entry_res in walker {
-        let entry = match entry_res {
-            Ok(e) => e,
-            Err(err) => {
-                skipped_count += 1;
-                if skipped_paths.len() < 50 {
-                    if let Some(p) = err.path() {
-                        skipped_paths.push(p.display().to_string());
-                    } else {
-                        skipped_paths.push(err.to_string());
-                    }
-                }
-                continue;
+                Err(_) => (None, None, None),
             }
-        };
-
-        if entry.depth() == 0 {
-            continue;
-        }
-
-        let entry_path = entry.path();
-        let meta = match std::fs::symlink_metadata(&entry_path) {
-            Ok(m) => m,
-            Err(_) => {
-                skipped_count += 1;
-                if skipped_paths.len() < 50 {
-                    skipped_paths.push(entry_path.display().to_string());
-                }
-                continue;
-            }
-        };
-
-        if opts.one_file_system {
-            #[cfg(target_os = "linux")]
-            if meta.dev() != root_dev {
-                continue;
-            }
-            #[cfg(target_os = "windows")]
-            if !crate::windows::windows_same_volume(&canonical_root, &entry_path) {
-                continue;
-            }
-        }
-
-        let Some(parent_path) = entry_path.parent() else {
-            continue;
-        };
-        let Some(&parent_idx) = path_to_idx.get(parent_path) else {
-            continue;
-        };
-
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let is_dir = meta.file_type().is_dir();
-
-        let (alloc, apparent, file_count, ext) = if is_dir {
-            if let Some(p) = progress {
-                p.entries_seen.fetch_add(1, Ordering::Relaxed);
-            }
-            (0, 0, 0, None)
         } else {
-            #[cfg(target_os = "linux")]
-            let is_dup = meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino()));
-            #[cfg(not(target_os = "linux"))]
-            let is_dup = false;
-            if is_dup {
-                (0, 0, 0, None)
-            } else {
-                let a = allocated_file_bytes(&entry_path, &meta);
-                let app = if meta.file_type().is_symlink() {
-                    0
-                } else {
-                    meta.len()
-                };
-                let (fc, e) = if meta.file_type().is_file() {
-                    (1, extract_extension(&name))
-                } else {
-                    (0, None)
-                };
-                if let Some(p) = progress {
-                    p.files_seen.fetch_add(fc, Ordering::Relaxed);
-                    p.entries_seen.fetch_add(1, Ordering::Relaxed);
-                    p.bytes_seen.fetch_add(a, Ordering::Relaxed);
-                }
-                (a, app, fc, e)
-            }
+            (None, None, None)
         };
-
-        let node_idx = arena.len();
-        arena.push(TempNode {
-            name,
-            path: entry_path.clone(),
-            is_dir,
-            allocated_bytes: alloc,
-            apparent_bytes: apparent,
-            file_count,
-            dir_count: 0,
-            mtime_epoch: mtime_secs(&meta),
-            extension: ext,
-            children: Vec::new(),
-        });
-        arena[parent_idx].children.push(node_idx);
-        if is_dir {
-            path_to_idx.insert(entry_path, node_idx);
-        }
+        Ok(ScanReport {
+            root: root_str,
+            fs_type,
+            one_file_system: opts.one_file_system,
+            total_scanned_bytes: outcome.tree.allocated_bytes,
+            total_apparent_bytes: outcome.tree.apparent_bytes,
+            fs_used_bytes,
+            fs_total_bytes,
+            unaccounted_bytes,
+            skipped_count: outcome.skipped_count,
+            skipped_paths: outcome.skipped_paths,
+            scan_backend: outcome.scan_backend,
+            fallback_reason: outcome.fallback_reason,
+            elapsed_ms: outcome.elapsed_ms,
+            tree: outcome.tree,
+            extensions: outcome.extensions,
+        })
     }
 
-    let root_node = finalize_tree(&arena, 0);
-    let extensions = compute_extensions(
-        &root_node,
-        opts.apparent_size,
-        AnalyzeSort::Size,
-        false,
-        None,
-    );
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut arena = vec![TempNode {
+            name: canonical_root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| root_str.clone()),
+            path: canonical_root.clone(),
+            is_dir: true,
+            allocated_bytes: 0,
+            apparent_bytes: 0,
+            file_count: 0,
+            dir_count: 0,
+            mtime_epoch: mtime_secs(&root_meta),
+            extension: None,
+            children: Vec::new(),
+        }];
+        let mut path_to_idx: HashMap<PathBuf, usize> = HashMap::new();
+        path_to_idx.insert(canonical_root.clone(), 0);
 
-    let (fs_used_bytes, fs_total_bytes, unaccounted_bytes) = if is_mount_root {
-        match statvfs_bytes(&canonical_root) {
-            Ok(st) => {
-                let unacc = st.used_bytes.saturating_sub(root_node.allocated_bytes);
-                (Some(st.used_bytes), Some(st.total_bytes), Some(unacc))
+        #[cfg(target_os = "linux")]
+        let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
+        let mut skipped_count: u64 = 0;
+        let mut skipped_paths: Vec<String> = Vec::new();
+
+        let root_for_walk = canonical_root.clone();
+        let glob_for_walk = globset.clone();
+        let one_fs = opts.one_file_system;
+
+        let walker = WalkDir::new(&canonical_root)
+            .follow_links(false)
+            .skip_hidden(false)
+            .sort(true)
+            .process_read_dir(move |_depth, _dir_path, _state, children| {
+                children.retain(|entry_res| {
+                    let Ok(entry) = entry_res else {
+                        return true;
+                    };
+                    let full_path = entry.path();
+                    let rel = full_path.strip_prefix(&root_for_walk).unwrap_or(&full_path);
+                    let name = entry.file_name().to_string_lossy();
+                    if is_excluded(glob_for_walk.as_ref(), rel, &name) {
+                        return false;
+                    }
+                    if entry.file_type().is_dir() {
+                        if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
+                            #[cfg(target_os = "windows")]
+                            if crate::windows::windows_is_reparse_point(&meta) {
+                                return false;
+                            }
+                            if one_fs {
+                                #[cfg(target_os = "linux")]
+                                if meta.dev() != root_dev {
+                                    return false;
+                                }
+                                #[cfg(target_os = "windows")]
+                                if !crate::windows::windows_same_volume(&root_for_walk, &full_path)
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    true
+                });
+            });
+
+        for entry_res in walker {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    skipped_count += 1;
+                    if skipped_paths.len() < 50 {
+                        if let Some(p) = err.path() {
+                            skipped_paths.push(p.display().to_string());
+                        } else {
+                            skipped_paths.push(err.to_string());
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            if entry.depth() == 0 {
+                continue;
             }
-            Err(_) => (None, None, None),
-        }
-    } else {
-        (None, None, None)
-    };
 
-    Ok(ScanReport {
-        root: root_str,
-        fs_type,
-        one_file_system: opts.one_file_system,
-        total_scanned_bytes: root_node.allocated_bytes,
-        total_apparent_bytes: root_node.apparent_bytes,
-        fs_used_bytes,
-        fs_total_bytes,
-        unaccounted_bytes,
-        skipped_count,
-        skipped_paths,
-        tree: root_node,
-        extensions,
-    })
+            let entry_path = entry.path();
+            let meta = match std::fs::symlink_metadata(&entry_path) {
+                Ok(m) => m,
+                Err(_) => {
+                    skipped_count += 1;
+                    if skipped_paths.len() < 50 {
+                        skipped_paths.push(entry_path.display().to_string());
+                    }
+                    continue;
+                }
+            };
+
+            if opts.one_file_system {
+                #[cfg(target_os = "linux")]
+                if meta.dev() != root_dev {
+                    continue;
+                }
+                #[cfg(target_os = "windows")]
+                if !crate::windows::windows_same_volume(&canonical_root, &entry_path) {
+                    continue;
+                }
+            }
+
+            let Some(parent_path) = entry_path.parent() else {
+                continue;
+            };
+            let Some(&parent_idx) = path_to_idx.get(parent_path) else {
+                continue;
+            };
+
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = meta.file_type().is_dir();
+
+            let (alloc, apparent, file_count, ext) = if is_dir {
+                if let Some(p) = progress {
+                    p.entries_seen.fetch_add(1, Ordering::Relaxed);
+                }
+                (0, 0, 0, None)
+            } else {
+                #[cfg(target_os = "linux")]
+                let is_dup = meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino()));
+                #[cfg(not(target_os = "linux"))]
+                let is_dup = false;
+                if is_dup {
+                    (0, 0, 0, None)
+                } else {
+                    let a = allocated_file_bytes(&entry_path, &meta);
+                    let app = if meta.file_type().is_symlink() {
+                        0
+                    } else {
+                        meta.len()
+                    };
+                    let (fc, e) = if meta.file_type().is_file() {
+                        (1, extract_extension(&name))
+                    } else {
+                        (0, None)
+                    };
+                    if let Some(p) = progress {
+                        p.files_seen.fetch_add(fc, Ordering::Relaxed);
+                        p.entries_seen.fetch_add(1, Ordering::Relaxed);
+                        p.bytes_seen.fetch_add(a, Ordering::Relaxed);
+                    }
+                    (a, app, fc, e)
+                }
+            };
+
+            let node_idx = arena.len();
+            arena.push(TempNode {
+                name,
+                path: entry_path.clone(),
+                is_dir,
+                allocated_bytes: alloc,
+                apparent_bytes: apparent,
+                file_count,
+                dir_count: 0,
+                mtime_epoch: mtime_secs(&meta),
+                extension: ext,
+                children: Vec::new(),
+            });
+            arena[parent_idx].children.push(node_idx);
+            if is_dir {
+                path_to_idx.insert(entry_path, node_idx);
+            }
+        }
+
+        let root_node = finalize_tree(&arena, 0);
+        let extensions = compute_extensions(
+            &root_node,
+            opts.apparent_size,
+            AnalyzeSort::Size,
+            false,
+            None,
+        );
+
+        let (fs_used_bytes, fs_total_bytes, unaccounted_bytes) = if is_mount_root {
+            match statvfs_bytes(&canonical_root) {
+                Ok(st) => {
+                    let unacc = st.used_bytes.saturating_sub(root_node.allocated_bytes);
+                    (Some(st.used_bytes), Some(st.total_bytes), Some(unacc))
+                }
+                Err(_) => (None, None, None),
+            }
+        } else {
+            (None, None, None)
+        };
+
+        Ok(ScanReport {
+            root: root_str,
+            fs_type,
+            one_file_system: opts.one_file_system,
+            total_scanned_bytes: root_node.allocated_bytes,
+            total_apparent_bytes: root_node.apparent_bytes,
+            fs_used_bytes,
+            fs_total_bytes,
+            unaccounted_bytes,
+            skipped_count,
+            skipped_paths,
+            scan_backend: default_scan_backend(),
+            fallback_reason: None,
+            elapsed_ms: scan_started.elapsed().as_millis() as u64,
+            tree: root_node,
+            extensions,
+        })
+    }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn finalize_tree(arena: &[TempNode], root_idx: usize) -> FsNode {
     // Iterative post-order construction so deep trees never overflow the call stack.
     let mut built: Vec<Option<FsNode>> = vec![None; arena.len()];
@@ -786,6 +955,8 @@ fn finalize_tree(arena: &[TempNode], root_idx: usize) -> FsNode {
                 dir_count: dirs,
                 mtime_epoch: mtime,
                 extension: t.extension.clone(),
+                is_hidden: false,
+                is_system: false,
                 children,
             });
         } else {
@@ -806,6 +977,8 @@ fn finalize_tree(arena: &[TempNode], root_idx: usize) -> FsNode {
         dir_count: 0,
         mtime_epoch: 0,
         extension: None,
+        is_hidden: false,
+        is_system: false,
         children: Vec::new(),
     })
 }

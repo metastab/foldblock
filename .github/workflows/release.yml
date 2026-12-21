@@ -377,5 +377,3 @@ jobs:
             - **Windows CLI / TUI archive (x86_64):** `foldblock-cli-*-windows-x86_64.zip` (`foldblock-cli.exe`, `foldblock-tui.exe`, `storagectl.exe`)
 
             Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
-
-            Verify downloads with `sha256sum -c SHA256SUMS`.

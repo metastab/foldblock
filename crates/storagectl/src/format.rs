@@ -87,7 +87,12 @@ pub fn print_analyze_list_human(report: &AnalyzeListReport, apparent_size: bool)
     } else {
         "cross-filesystems"
     };
-    println!("Target: {} ({fs_label}, {boundary})", report.root);
+    println!(
+        "Target: {} ({fs_label}, {boundary}, backend: {}, {:.2}s)",
+        report.root,
+        report.scan_backend.to_ascii_uppercase(),
+        report.elapsed_ms as f64 / 1000.0
+    );
     let scanned_display = if apparent_size {
         report.total_apparent_bytes
     } else {
@@ -124,13 +129,17 @@ pub fn print_analyze_list_human(report: &AnalyzeListReport, apparent_size: bool)
         } else {
             e.name.clone()
         };
-        let label = if report.entries.len() > 1
-            && e.path != format!("{}/{}", report.root.trim_end_matches('/'), e.name)
-        {
+        let root_trim = report.root.trim_end_matches(['/', '\\']);
+        let sep = if report.root.contains('\\') {
+            '\\'
+        } else {
+            '/'
+        };
+        let label = if report.entries.len() > 1 && e.path != format!("{root_trim}{sep}{}", e.name) {
             // In flat/deep queries show full relative path
             e.path
-                .strip_prefix(report.root.trim_end_matches('/'))
-                .map(|s| s.trim_start_matches('/').to_string())
+                .strip_prefix(root_trim)
+                .map(|s| s.trim_start_matches(['/', '\\']).to_string())
                 .unwrap_or(display_name)
         } else {
             display_name
@@ -160,7 +169,12 @@ pub fn print_analyze_ext_human(report: &AnalyzeExtReport, apparent_size: bool) {
     } else {
         "cross-filesystems"
     };
-    println!("Target: {} ({fs_label}, {boundary})", report.root);
+    println!(
+        "Target: {} ({fs_label}, {boundary}, backend: {}, {:.2}s)",
+        report.root,
+        report.scan_backend.to_ascii_uppercase(),
+        report.elapsed_ms as f64 / 1000.0
+    );
     println!(
         "Scanned: {} (Apparent: {})",
         format_bytes_iec(report.total_scanned_bytes),

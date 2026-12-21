@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use storage_core::analyzer::{
-    is_protected_analyzer_path as core_is_protected_analyzer_path, scan_path, ScanOptions,
-    ScanReport,
+    is_protected_analyzer_path as core_is_protected_analyzer_path, scan_path_with_mode, ScanMode,
+    ScanOptions, ScanReport,
 };
 use storage_core::apps::{
     clear_app_paths_checked, discover_installed_apps, AppDiscoveryEnv, InstalledApp,
@@ -156,6 +156,15 @@ pub async fn analyze_path(
     opts: &ScanOptions,
     force_refresh: bool,
 ) -> Result<ScanReport> {
+    analyze_path_with_mode(no_daemon, opts, ScanMode::Auto, force_refresh).await
+}
+
+pub async fn analyze_path_with_mode(
+    no_daemon: bool,
+    opts: &ScanOptions,
+    mode: ScanMode,
+    force_refresh: bool,
+) -> Result<ScanReport> {
     #[cfg(target_os = "linux")]
     if !no_daemon {
         let req = UserDaemonRequest::AnalyzePath {
@@ -172,7 +181,7 @@ pub async fn analyze_path(
     }
     let _ = (no_daemon, force_refresh);
     let cloned = opts.clone();
-    tokio::task::spawn_blocking(move || scan_path(&cloned))
+    tokio::task::spawn_blocking(move || scan_path_with_mode(&cloned, mode, None))
         .await
         .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))?
 }

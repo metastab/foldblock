@@ -215,6 +215,12 @@ export function AnalyzerView({
 
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<AnalyzeProgressEvent | null>(null);
+  const [pendingUacPath, setPendingUacPath] = useState<{
+    path: string;
+    forceRefresh: boolean;
+    preserveDirPath: string | null;
+  } | null>(null);
+  const [dontAskUacAgain, setDontAskUacAgain] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{
     mode: "trash" | "permanent";
     nodes: FsNode[];
@@ -246,8 +252,13 @@ export function AnalyzerView({
     }
   }, []);
 
-  const runScan = useCallback(
-    async (targetPath: string, forceRefresh = false, preserveDirPath: string | null = null) => {
+  const executeScan = useCallback(
+    async (
+      targetPath: string,
+      forceRefresh = false,
+      preserveDirPath: string | null = null,
+      scanMode: "auto" | "walker" | "mft" = "auto",
+    ) => {
       const cleaned = targetPath.trim();
       if (!cleaned) return;
       setScanning(true);
@@ -263,6 +274,8 @@ export function AnalyzerView({
         bytes_seen: 0,
         bytes_total: null,
         percent: null,
+        scan_backend: scanMode === "mft" ? "mft" : "walker",
+        elapsed_ms: 0,
       });
       try {
         const res = await api.startAnalyze(cleaned, {
@@ -270,6 +283,7 @@ export function AnalyzerView({
           apparent_size: apparentSize,
           excludes: [],
           force_refresh: forceRefresh,
+          scan_mode: scanMode,
         });
         setReport(res);
         const restoredDir =
@@ -281,13 +295,70 @@ export function AnalyzerView({
         setSelectedPath(restoredNode.children[0]?.path ?? restoredNode.path);
         setCustomPath(res.root);
       } catch (err) {
-        onNotify("error", `Disk scan failed: ${String(err)}`);
+        const msg = String(err);
+        if (!msg.toLowerCase().includes("cancelled")) {
+          onNotify("error", `Disk scan failed: ${msg}`);
+        }
       } finally {
         setScanning(false);
       }
     },
     [apparentSize, onNotify, oneFileSystem],
   );
+
+  const runScan = useCallback(
+    async (
+      targetPath: string,
+      forceRefresh = false,
+      preserveDirPath: string | null = null,
+      skipUacPrompt = false,
+    ) => {
+      const cleaned = targetPath.trim();
+      if (!cleaned) return;
+      if (platform === "windows" && !skipUacPrompt) {
+        try {
+          const st = await api.getAnalyzeElevationStatus(cleaned);
+          if (!st.is_elevated && st.is_ntfs_volume_root && !st.prompt_dismissed) {
+            setDontAskUacAgain(false);
+            setPendingUacPath({ path: cleaned, forceRefresh, preserveDirPath });
+            return;
+          }
+        } catch {
+          // Proceed immediately with standard scan if elevation probe fails
+        }
+      }
+      await executeScan(cleaned, forceRefresh, preserveDirPath, "auto");
+    },
+    [executeScan, platform],
+  );
+
+  const handleUacContinueStandard = useCallback(async () => {
+    const req = pendingUacPath;
+    setPendingUacPath(null);
+    if (!req) return;
+    if (dontAskUacAgain) {
+      await api.setUacPromptDismissed(true).catch(() => {});
+    }
+    await executeScan(req.path, req.forceRefresh, req.preserveDirPath, "walker");
+  }, [dontAskUacAgain, executeScan, pendingUacPath]);
+
+  const handleUacRunElevated = useCallback(async () => {
+    const req = pendingUacPath;
+    setPendingUacPath(null);
+    if (!req) return;
+    if (dontAskUacAgain) {
+      await api.setUacPromptDismissed(true).catch(() => {});
+    }
+    try {
+      const launched = await api.relaunchElevatedForScan(req.path);
+      if (!launched) {
+        // User declined or cancelled UAC — run standard walker immediately with zero error banner
+        await executeScan(req.path, req.forceRefresh, req.preserveDirPath, "walker");
+      }
+    } catch {
+      await executeScan(req.path, req.forceRefresh, req.preserveDirPath, "walker");
+    }
+  }, [dontAskUacAgain, executeScan, pendingUacPath]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -316,14 +387,14 @@ export function AnalyzerView({
     return findNodeByPath(report.tree, currentDirPath) ?? report.tree;
   }, [report, currentDirPath]);
 
-  // Read .hidden file (Linux) or FILE_ATTRIBUTE_HIDDEN|SYSTEM entries (Windows)
+  // Read .hidden file (Linux only; Windows hidden/system flags now come directly from the scanner)
   useEffect(() => {
-    if (!currentDirNode) {
+    if (!currentDirNode || platform === "windows") {
       setDotHiddenNames(new Set());
       return;
     }
     const hasDotHiddenFile = currentDirNode.children.some((c) => c.name === ".hidden");
-    if (platform !== "windows" && !hasDotHiddenFile) {
+    if (!hasDotHiddenFile) {
       setDotHiddenNames(new Set());
       return;
     }
@@ -879,9 +950,24 @@ export function AnalyzerView({
             height={14}
           />
           <div
-            className="flex flex-wrap items-center justify-center gap-4 text-xs tabular-nums"
+            className="flex flex-wrap items-center justify-center gap-3 text-xs tabular-nums"
             style={{ color: "var(--md-sys-color-on-surface-variant)" }}
           >
+            <span
+              className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide"
+              style={{
+                backgroundColor:
+                  progress?.scan_backend === "mft"
+                    ? "var(--md-sys-color-primary-container)"
+                    : "var(--md-sys-color-secondary-container)",
+                color:
+                  progress?.scan_backend === "mft"
+                    ? "var(--md-sys-color-on-primary-container)"
+                    : "var(--md-sys-color-on-secondary-container)",
+              }}
+            >
+              {progress?.scan_backend === "mft" ? "MFT" : "Walker"}
+            </span>
             <span>
               {progress?.files_total
                 ? `${(progress.entries_seen ?? 0).toLocaleString()} / ${progress.files_total.toLocaleString()} tracked`
@@ -892,7 +978,17 @@ export function AnalyzerView({
                 ? `${formatBytesIec(progress.bytes_seen)} / ${formatBytesIec(progress.bytes_total)}`
                 : `${formatBytesIec(progress?.bytes_seen ?? 0)} read`}
             </span>
+            {typeof progress?.elapsed_ms === "number" && (
+              <span>{(progress.elapsed_ms / 1000).toFixed(1)}s</span>
+            )}
           </div>
+          <SquircleButton
+            variant="text"
+            size="sm"
+            onClick={() => void api.cancelAnalyze().catch(() => {})}
+          >
+            Cancel
+          </SquircleButton>
         </div>
       </div>
     );
@@ -1248,6 +1344,27 @@ export function AnalyzerView({
             </div>
 
             <div className="flex items-center gap-2">
+              {report.scan_backend && (
+                <span
+                  title={report.fallback_reason ?? `Scanned using ${report.scan_backend} backend`}
+                  className="px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wide tabular-nums"
+                  style={{
+                    backgroundColor:
+                      report.scan_backend === "mft"
+                        ? "var(--md-sys-color-primary-container)"
+                        : "var(--md-sys-color-secondary-container)",
+                    color:
+                      report.scan_backend === "mft"
+                        ? "var(--md-sys-color-on-primary-container)"
+                        : "var(--md-sys-color-on-secondary-container)",
+                  }}
+                >
+                  {report.scan_backend === "mft" ? "MFT" : "Walker"}
+                  {typeof report.elapsed_ms === "number"
+                    ? ` · ${(report.elapsed_ms / 1000).toFixed(1)}s`
+                    : ""}
+                </span>
+              )}
               {report.unaccounted_bytes !== null && report.unaccounted_bytes > 1024 * 1024 && (
                 <span
                   title="Difference between filesystem used blocks and scanned entries (reserved space, cross-mount directories, or unreadable system paths)"
@@ -1900,6 +2017,57 @@ export function AnalyzerView({
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => void handleDeleteConfirmed()}
       />
+
+      {pendingUacPath && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.56)" }}
+          onClick={() => void handleUacContinueStandard()}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[28px] p-6 space-y-4 shadow-2xl"
+            style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
+          >
+            <h3 className="text-lg font-semibold tracking-tight">
+              Fast NTFS Scan Available
+            </h3>
+            <p
+              className="text-sm leading-relaxed"
+              style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+            >
+              Run as Administrator for NTFS MFT fast scan (~5–10s), or continue with standard scan.
+            </p>
+            <label
+              className="flex items-center gap-2 text-xs cursor-pointer select-none"
+              style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+            >
+              <input
+                type="checkbox"
+                checked={dontAskUacAgain}
+                onChange={(e) => setDontAskUacAgain(e.target.checked)}
+              />
+              Don&apos;t ask again
+            </label>
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <SquircleButton
+                variant="tonal"
+                size="sm"
+                onClick={() => void handleUacContinueStandard()}
+              >
+                Continue Standard Scan
+              </SquircleButton>
+              <SquircleButton
+                variant="filled"
+                size="sm"
+                onClick={() => void handleUacRunElevated()}
+              >
+                Run as Administrator
+              </SquircleButton>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

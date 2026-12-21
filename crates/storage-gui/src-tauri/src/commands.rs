@@ -18,8 +18,8 @@ use crate::polkit_agent::{
     ensure_desktop_polkit_agent, use_external_polkit_agent, PkttyAgentGuard, PolkitAuthBroker,
 };
 use storage_core::analyzer::{
-    delete_analyzer_path_checked, is_protected_analyzer_path, scan_path_with_progress, ScanOptions,
-    ScanProgressCounters, ScanReport,
+    delete_analyzer_path_checked, is_protected_analyzer_path, scan_path_with_mode, ScanMode,
+    ScanOptions, ScanProgressCounters, ScanReport,
 };
 use storage_core::apps::{
     clear_app_paths_checked, discover_installed_apps, AppDiscoveryEnv, AppSourceKind, InstalledApp,
@@ -71,6 +71,7 @@ pub fn get_platform() -> &'static str {
 pub struct GuiState {
     pub cleanup_plans: Mutex<HashMap<String, ActionPlan>>,
     pub analyze_cache: Mutex<HashMap<String, ScanReport>>,
+    pub active_scan: Mutex<Option<Arc<ScanProgressCounters>>>,
     #[cfg(target_os = "linux")]
     pub polkit_broker: Arc<PolkitAuthBroker>,
 }
@@ -150,6 +151,7 @@ pub struct ScanOptionsDto {
     pub apparent_size: bool,
     pub excludes: Vec<String>,
     pub force_refresh: Option<bool>,
+    pub scan_mode: Option<ScanMode>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,6 +163,18 @@ pub struct AnalyzeProgressEvent {
     pub bytes_seen: u64,
     pub bytes_total: Option<u64>,
     pub percent: Option<f64>,
+    pub scan_backend: String,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalyzeElevationStatusDto {
+    pub is_elevated: bool,
+    pub is_ntfs_volume_root: bool,
+    pub can_use_mft: bool,
+    pub drive_letter: Option<String>,
+    pub fs_type: Option<String>,
+    pub prompt_dismissed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1531,6 +1545,164 @@ pub async fn execute_cleanup(
     })
 }
 
+#[cfg(target_os = "windows")]
+fn scan_prefs_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("foldblock").join("scan_prefs.json"))
+}
+
+#[cfg(target_os = "windows")]
+fn read_uac_prompt_dismissed() -> bool {
+    let Some(path) = scan_prefs_path() else {
+        return false;
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("dismiss_mft_uac_prompt").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn write_uac_prompt_dismissed(dismissed: bool) -> Result<(), String> {
+    let path = scan_prefs_path().ok_or_else(|| "APPDATA is not set".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::json!({ "dismiss_mft_uac_prompt": dismissed });
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_analyze_elevation_status(
+    path: String,
+) -> Result<AnalyzeElevationStatusDto, String> {
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(move || {
+            let st =
+                storage_core::analyzer::windows_scan::check_elevation_for_path(Path::new(&path));
+            AnalyzeElevationStatusDto {
+                is_elevated: st.is_elevated,
+                is_ntfs_volume_root: st.is_ntfs_volume_root,
+                can_use_mft: st.can_use_mft,
+                drive_letter: st.drive_letter,
+                fs_type: st.fs_type,
+                prompt_dismissed: read_uac_prompt_dismissed(),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Ok(AnalyzeElevationStatusDto {
+            is_elevated: false,
+            is_ntfs_volume_root: false,
+            can_use_mft: false,
+            drive_letter: None,
+            fs_type: None,
+            prompt_dismissed: true,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn set_uac_prompt_dismissed(dismissed: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(move || write_uac_prompt_dismissed(dismissed))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = dismissed;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn relaunch_elevated_for_scan(app: AppHandle, path: String) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let launched = tokio::task::spawn_blocking(move || {
+            let Ok(exe) = std::env::current_exe() else {
+                return false;
+            };
+            let exe_s = storage_core::windows::strip_windows_verbatim_prefix(&exe)
+                .to_string_lossy()
+                .into_owned();
+            let clean_path = storage_core::windows::strip_windows_verbatim_prefix(Path::new(&path))
+                .to_string_lossy()
+                .into_owned();
+            let params = format!("--scan \"{}\"", clean_path.trim_end_matches('\\'));
+            let verb_w = storage_core::windows::to_wide_null("runas");
+            let file_w = storage_core::windows::to_wide_null(&exe_s);
+            let params_w = storage_core::windows::to_wide_null(&params);
+            let mut sei: windows_sys::Win32::UI::Shell::SHELLEXECUTEINFOW =
+                unsafe { std::mem::zeroed() };
+            sei.cbSize =
+                std::mem::size_of::<windows_sys::Win32::UI::Shell::SHELLEXECUTEINFOW>() as u32;
+            sei.lpVerb = verb_w.as_ptr();
+            sei.lpFile = file_w.as_ptr();
+            sei.lpParameters = params_w.as_ptr();
+            sei.nShow = 1; // SW_SHOWNORMAL
+            let ok = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteExW(&mut sei) };
+            ok != 0
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if launched {
+            app.exit(0);
+        }
+        Ok(launched)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, path);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn get_initial_scan_path() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1usize;
+    while i + 1 < args.len() {
+        if args[i] == "--scan" {
+            let mut p = args[i + 1].clone();
+            #[cfg(target_os = "windows")]
+            if p.len() == 2 && p.as_bytes()[0].is_ascii_alphabetic() && p.as_bytes()[1] == b':' {
+                p.push('\\');
+            }
+            return Some(p);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn cancel_analyze(state: State<'_, GuiState>) -> Result<bool, String> {
+    let guard = state.active_scan.lock().await;
+    if let Some(counters) = guard.as_ref() {
+        counters.cancel();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 #[tauri::command]
 pub async fn start_analyze(
     app: AppHandle,
@@ -1539,6 +1711,7 @@ pub async fn start_analyze(
     options: ScanOptionsDto,
 ) -> Result<ScanReport, String> {
     let force_refresh = options.force_refresh.unwrap_or(false);
+    let scan_mode = options.scan_mode.unwrap_or_default();
     let canon = std::fs::canonicalize(&path)
         .map(|p| {
             #[cfg(target_os = "windows")]
@@ -1573,6 +1746,8 @@ pub async fn start_analyze(
                     bytes_seen: cached.total_scanned_bytes,
                     bytes_total: Some(cached.total_scanned_bytes),
                     percent: Some(100.0),
+                    scan_backend: cached.scan_backend.clone(),
+                    elapsed_ms: cached.elapsed_ms,
                 },
             );
             return Ok(cached);
@@ -1580,6 +1755,13 @@ pub async fn start_analyze(
     }
 
     let counters = Arc::new(ScanProgressCounters::default());
+    {
+        let mut active = state.active_scan.lock().await;
+        if let Some(prev) = active.as_ref() {
+            prev.cancel();
+        }
+        *active = Some(counters.clone());
+    }
     {
         let cache = state.analyze_cache.lock().await;
         if let Some(prev) = cache.get(&cache_key) {
@@ -1600,10 +1782,12 @@ pub async fn start_analyze(
     let counters_poll = counters.clone();
     let app_poll = app.clone();
     let path_poll = canon.clone();
+    let scan_started = std::time::Instant::now();
 
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
     let poll_handle = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(80));
+        // Throttled 150ms progress emission (keeps IPC & React overhead minimal).
+        let mut interval = tokio::time::interval(Duration::from_millis(150));
         loop {
             tokio::select! {
                 _ = interval.tick() => {
@@ -1629,6 +1813,8 @@ pub async fn start_analyze(
                         bytes_seen,
                         bytes_total: (est_bytes > 0).then_some(est_bytes),
                         percent,
+                        scan_backend: counters_poll.backend_hint().unwrap_or("walker").to_string(),
+                        elapsed_ms: scan_started.elapsed().as_millis() as u64,
                     });
                 }
                 _ = &mut done_rx => break,
@@ -1644,13 +1830,21 @@ pub async fn start_analyze(
         follow_symlinks: false,
     };
 
-    let report_res =
-        tokio::task::spawn_blocking(move || scan_path_with_progress(&scan_opts, Some(&counters)))
-            .await
-            .map_err(|e| e.to_string())?;
+    let counters_scan = counters.clone();
+    let report_res = tokio::task::spawn_blocking(move || {
+        scan_path_with_mode(&scan_opts, scan_mode, Some(&counters_scan))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     let _ = done_tx.send(());
     let _ = poll_handle.await;
+    {
+        let mut active = state.active_scan.lock().await;
+        if active.as_ref().is_some_and(|c| Arc::ptr_eq(c, &counters)) {
+            *active = None;
+        }
+    }
 
     let report = report_res.map_err(|e| e.to_string())?;
     let total_entries = report.tree.file_count.saturating_add(report.tree.dir_count);
@@ -1664,6 +1858,8 @@ pub async fn start_analyze(
             bytes_seen: report.total_scanned_bytes,
             bytes_total: Some(report.total_scanned_bytes),
             percent: Some(100.0),
+            scan_backend: report.scan_backend.clone(),
+            elapsed_ms: report.elapsed_ms,
         },
     );
 

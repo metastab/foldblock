@@ -136,6 +136,16 @@ export function App() {
         }
       })
       .catch(() => {});
+    api
+      .getInitialScanPath()
+      .then((initialPath) => {
+        if (initialPath) {
+          setAnalyzerRequestedPath(initialPath);
+          setActiveTab("analyzer");
+          setDrawerOpen(true);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const hiddenTabs = useMemo<NavTabId[]>(

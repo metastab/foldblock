@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ActionPlan,
+  AnalyzeElevationStatusDto,
   AnalyzeProgressEvent,
   BlockDevice,
   BtrfsStatus,
@@ -47,6 +48,14 @@ export const api = {
     invoke<CleanupExecutionResult>("execute_cleanup", { planDigest, selectedIds }),
   startAnalyze: (path: string, options: ScanOptionsDto) =>
     invoke<ScanReport>("start_analyze", { path, options }),
+  cancelAnalyze: () => invoke<boolean>("cancel_analyze"),
+  getAnalyzeElevationStatus: (path: string) =>
+    invoke<AnalyzeElevationStatusDto>("get_analyze_elevation_status", { path }),
+  setUacPromptDismissed: (dismissed: boolean) =>
+    invoke<void>("set_uac_prompt_dismissed", { dismissed }),
+  relaunchElevatedForScan: (path: string) =>
+    invoke<boolean>("relaunch_elevated_for_scan", { path }),
+  getInitialScanPath: () => invoke<string | null>("get_initial_scan_path"),
   trashAnalyzerPath: (path: string) => invoke<void>("trash_analyzer_path", { path }),
   deleteAnalyzerPath: (path: string) => invoke<number>("delete_analyzer_path", { path }),
   readDotHidden: (dir: string) => invoke<string[]>("read_dot_hidden", { dir }),

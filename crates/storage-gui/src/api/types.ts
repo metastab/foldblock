@@ -214,6 +214,8 @@ export interface CleanupProgressEvent {
   current_item: string | null;
 }
 
+export type ScanMode = "auto" | "walker" | "mft";
+
 export interface FsNode {
   name: string;
   path: string;
@@ -224,6 +226,8 @@ export interface FsNode {
   dir_count: number;
   mtime_epoch: number;
   extension: string | null;
+  is_hidden?: boolean;
+  is_system?: boolean;
   children: FsNode[];
 }
 
@@ -246,6 +250,9 @@ export interface ScanReport {
   unaccounted_bytes: number | null;
   skipped_count: number;
   skipped_paths: string[];
+  scan_backend?: string;
+  fallback_reason?: string | null;
+  elapsed_ms?: number;
   tree: FsNode;
   extensions: ExtensionStat[];
 }
@@ -255,6 +262,7 @@ export interface ScanOptionsDto {
   apparent_size: boolean;
   excludes: string[];
   force_refresh?: boolean;
+  scan_mode?: ScanMode;
 }
 
 export interface AnalyzeProgressEvent {
@@ -265,6 +273,17 @@ export interface AnalyzeProgressEvent {
   bytes_seen: number;
   bytes_total: number | null;
   percent: number | null;
+  scan_backend?: string;
+  elapsed_ms?: number;
+}
+
+export interface AnalyzeElevationStatusDto {
+  is_elevated: boolean;
+  is_ntfs_volume_root: boolean;
+  can_use_mft: boolean;
+  drive_letter: string | null;
+  fs_type: string | null;
+  prompt_dismissed: boolean;
 }
 
 export interface PolkitAuthPromptEvent {

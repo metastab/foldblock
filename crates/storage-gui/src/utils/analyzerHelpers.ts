@@ -146,6 +146,12 @@ export function classifyHiddenOrSystem(
   mountPointSet: Set<string>,
   dotHiddenNames: Set<string>,
 ): HiddenClassification {
+  if (entry.is_system) {
+    return { hidden: true, reason: "system" };
+  }
+  if (entry.is_hidden) {
+    return { hidden: true, reason: "dotfile" };
+  }
   if (entry.name.startsWith(".") && entry.name !== "." && entry.name !== "..") {
     return { hidden: true, reason: "dotfile" };
   }
