@@ -23,6 +23,7 @@ pub struct CleanupScanEnv {
 }
 
 impl CleanupScanEnv {
+    #[cfg(target_os = "linux")]
     pub fn from_process_env() -> Self {
         let home_dir = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -35,6 +36,23 @@ impl CleanupScanEnv {
             xdg_cache_home,
             home_dir,
             pacman_cache_dir: PathBuf::from("/var/cache/pacman/pkg"),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn from_process_env() -> Self {
+        let home_dir = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let xdg_cache_home = std::env::var_os("LOCALAPPDATA")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir.join("AppData").join("Local"));
+        Self {
+            xdg_cache_home,
+            home_dir,
+            pacman_cache_dir: PathBuf::new(),
         }
     }
 }
@@ -203,6 +221,7 @@ pub fn verify_action_plan(plan: &ActionPlan, expected_digest: &str, now_epoch: u
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn scan_cleanup_items(
     targets: &[CleanupTargetKind],
     keep_versions: u32,
@@ -308,6 +327,40 @@ pub fn scan_cleanup_items(
     Ok(items)
 }
 
+#[cfg(target_os = "windows")]
+pub fn scan_cleanup_items(
+    targets: &[CleanupTargetKind],
+    keep_versions: u32,
+    env: &CleanupScanEnv,
+) -> Result<Vec<CleanupItem>> {
+    if keep_versions > MAX_KEEP_VERSIONS {
+        return Err(StorageError::InvalidArgument(format!(
+            "--keep must be <= {MAX_KEEP_VERSIONS}"
+        )));
+    }
+    Ok(crate::windows::scan_windows_cleanup_items(targets, env))
+}
+
+#[cfg(target_os = "linux")]
+pub fn default_cleanup_targets() -> Vec<CleanupTargetKind> {
+    vec![
+        CleanupTargetKind::Pacman,
+        CleanupTargetKind::Aur,
+        CleanupTargetKind::Journal,
+        CleanupTargetKind::Shaders,
+    ]
+}
+
+#[cfg(target_os = "windows")]
+pub fn default_cleanup_targets() -> Vec<CleanupTargetKind> {
+    vec![
+        CleanupTargetKind::Temp,
+        CleanupTargetKind::Shaders,
+        CleanupTargetKind::RecycleBin,
+        CleanupTargetKind::DevCache,
+    ]
+}
+
 pub fn scan_cleanup_plan(
     targets: &[CleanupTargetKind],
     keep_versions: u32,
@@ -322,6 +375,7 @@ pub fn scan_cleanup_plan(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn query_paccache_reclaimable(keep_versions: u32) -> u64 {
     let arg = format!("-dk{keep_versions}");
     let Ok(out) = std::process::Command::new("/usr/bin/paccache")
@@ -338,6 +392,7 @@ fn query_paccache_reclaimable(keep_versions: u32) -> u64 {
     parse_paccache_dry_run(&combined)
 }
 
+#[cfg(target_os = "linux")]
 fn query_journal_disk_usage() -> u64 {
     let Ok(out) = std::process::Command::new("/usr/bin/journalctl")
         .arg("--disk-usage")
@@ -349,6 +404,7 @@ fn query_journal_disk_usage() -> u64 {
     parse_journal_disk_usage(&stdout)
 }
 
+#[cfg(target_os = "linux")]
 pub fn allowed_user_cleanup_roots(env: &CleanupScanEnv) -> Vec<PathBuf> {
     vec![
         env.xdg_cache_home.join("paru/clone"),
@@ -358,6 +414,11 @@ pub fn allowed_user_cleanup_roots(env: &CleanupScanEnv) -> Vec<PathBuf> {
         env.home_dir
             .join(".local/share/Steam/steamapps/shadercache"),
     ]
+}
+
+#[cfg(target_os = "windows")]
+pub fn allowed_user_cleanup_roots(env: &CleanupScanEnv) -> Vec<PathBuf> {
+    crate::windows::windows_allowed_cleanup_roots(env)
 }
 
 pub fn clear_directory_contents_checked(
@@ -382,12 +443,55 @@ pub fn clear_directory_contents_checked(
         let path = entry.path();
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.is_dir() && !meta.is_symlink() {
-            std::fs::remove_dir_all(&path)?;
+            #[cfg(target_os = "windows")]
+            if crate::windows::windows_is_reparse_point(&meta) {
+                let _ = std::fs::remove_dir(&path);
+                continue;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = remove_dir_best_effort(&path);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                std::fs::remove_dir_all(&path)?;
+            }
         } else {
-            std::fs::remove_file(&path)?;
+            #[cfg(target_os = "windows")]
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                std::fs::remove_file(&path)?;
+            }
         }
     }
-    Ok(before)
+    let after = directory_size_bytes(&canonical_target);
+    Ok(before.saturating_sub(after))
+}
+
+#[cfg(target_os = "windows")]
+fn remove_dir_best_effort(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if meta.file_type().is_symlink() || crate::windows::windows_is_reparse_point(&meta) {
+                let _ = std::fs::remove_dir(&path);
+            } else {
+                let _ = remove_dir_best_effort(&path);
+            }
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    std::fs::remove_dir(dir)
 }
 
 #[cfg(test)]
@@ -436,6 +540,7 @@ mod tests {
         assert_eq!(err.exit_code(), 4);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn scans_temp_user_cache_and_cleans_safely() {
         let tmp = tempfile::tempdir().unwrap();
@@ -458,6 +563,29 @@ mod tests {
         let removed = clear_directory_contents_checked(&mesa, &roots).unwrap();
         assert_eq!(removed, 4096);
         assert_eq!(directory_size_bytes(&mesa), 0);
+
+        let outside = tmp.path().join("evil");
+        std::fs::create_dir_all(&outside).unwrap();
+        let blocked = clear_directory_contents_checked(&outside, &roots).unwrap_err();
+        assert_eq!(blocked.exit_code(), 4);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_cleanup_guardrail_blocks_non_allowlisted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mesa = tmp.path().join("mesa_shader_cache");
+        std::fs::create_dir_all(&mesa).unwrap();
+        std::fs::write(mesa.join("a.bin"), vec![1u8; 2048]).unwrap();
+
+        let env = CleanupScanEnv {
+            xdg_cache_home: tmp.path().to_path_buf(),
+            home_dir: tmp.path().to_path_buf(),
+            pacman_cache_dir: PathBuf::new(),
+        };
+        let roots = allowed_user_cleanup_roots(&env);
+        let freed = clear_directory_contents_checked(&mesa, &roots).unwrap();
+        assert_eq!(freed, 2048);
 
         let outside = tmp.path().join("evil");
         std::fs::create_dir_all(&outside).unwrap();

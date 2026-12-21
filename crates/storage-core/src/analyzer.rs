@@ -1,4 +1,8 @@
+#[cfg(not(target_os = "linux"))]
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -248,8 +252,41 @@ fn is_excluded(globset: Option<&GlobSet>, rel_path: &Path, file_name: &str) -> b
     gs.is_match(rel_path) || gs.is_match(file_name)
 }
 
+#[cfg(target_os = "linux")]
 fn mtime_secs(meta: &std::fs::Metadata) -> u64 {
     u64::try_from(meta.mtime()).unwrap_or(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mtime_secs(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+fn allocated_file_bytes(_path: &Path, meta: &std::fs::Metadata) -> u64 {
+    meta.blocks().saturating_mul(512)
+}
+
+#[cfg(target_os = "windows")]
+fn allocated_file_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    if meta.file_type().is_symlink() || crate::windows::windows_is_reparse_point(meta) {
+        return 0;
+    }
+    crate::windows::windows_allocated_bytes(path, meta.len())
+}
+
+#[cfg(target_os = "linux")]
+fn clean_display_path(path: PathBuf) -> PathBuf {
+    path
+}
+
+#[cfg(target_os = "windows")]
+fn clean_display_path(path: PathBuf) -> PathBuf {
+    crate::windows::strip_windows_verbatim_prefix(&path)
 }
 
 struct TempNode {
@@ -274,6 +311,7 @@ pub struct ScanProgressCounters {
     pub estimated_bytes: AtomicU64,
 }
 
+#[cfg(target_os = "linux")]
 pub fn is_protected_analyzer_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
     matches!(
@@ -297,24 +335,44 @@ pub fn is_protected_analyzer_path(path: &Path) -> bool {
     )
 }
 
+#[cfg(target_os = "windows")]
+pub fn is_protected_analyzer_path(path: &Path) -> bool {
+    crate::windows::is_windows_protected_analyzer_path(path)
+}
+
 pub fn delete_analyzer_path_checked(target: &Path, extra_protected: &[PathBuf]) -> Result<u64> {
     let symlink_meta = std::fs::symlink_metadata(target)?;
-    if symlink_meta.file_type().is_symlink() {
+    #[cfg(target_os = "windows")]
+    let is_link = symlink_meta.file_type().is_symlink()
+        || crate::windows::windows_is_reparse_point(&symlink_meta);
+    #[cfg(not(target_os = "windows"))]
+    let is_link = symlink_meta.file_type().is_symlink();
+
+    if is_link {
         if is_protected_analyzer_path(target) {
             return Err(StorageError::GuardrailBlocked(format!(
                 "refusing to delete protected system path `{}`",
                 target.display()
             )));
         }
-        std::fs::remove_file(target)?;
+        if symlink_meta.is_dir() {
+            std::fs::remove_dir(target)?;
+        } else {
+            std::fs::remove_file(target)?;
+        }
         return Ok(symlink_meta.len());
     }
 
-    let canonical = std::fs::canonicalize(target)?;
+    let canonical = clean_display_path(std::fs::canonicalize(target)?);
     if is_protected_analyzer_path(&canonical)
-        || extra_protected
-            .iter()
-            .any(|p| std::fs::canonicalize(p).ok().as_ref() == Some(&canonical) || p == &canonical)
+        || extra_protected.iter().any(|p| {
+            std::fs::canonicalize(p)
+                .map(clean_display_path)
+                .ok()
+                .as_ref()
+                == Some(&canonical)
+                || p == &canonical
+        })
     {
         return Err(StorageError::GuardrailBlocked(format!(
             "refusing to delete protected path `{}`",
@@ -324,7 +382,16 @@ pub fn delete_analyzer_path_checked(target: &Path, extra_protected: &[PathBuf]) 
 
     let canon_str = canonical.to_string_lossy();
     if let Ok(mounts) = read_proc_mountinfo() {
-        if mounts.iter().any(|m| m.mount_point == canon_str.as_ref()) {
+        if mounts.iter().any(|m| {
+            #[cfg(target_os = "windows")]
+            {
+                m.mount_point.eq_ignore_ascii_case(canon_str.as_ref())
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                m.mount_point == canon_str.as_ref()
+            }
+        }) {
             return Err(StorageError::GuardrailBlocked(format!(
                 "refusing to delete active mount point `{}`",
                 canonical.display()
@@ -337,10 +404,7 @@ pub fn delete_analyzer_path_checked(target: &Path, extra_protected: &[PathBuf]) 
         std::fs::remove_dir_all(&canonical)?;
         Ok(reclaimed)
     } else {
-        let reclaimed = symlink_meta
-            .blocks()
-            .saturating_mul(512)
-            .max(symlink_meta.len());
+        let reclaimed = allocated_file_bytes(&canonical, &symlink_meta).max(symlink_meta.len());
         std::fs::remove_file(&canonical)?;
         Ok(reclaimed)
     }
@@ -354,14 +418,15 @@ pub fn scan_path_with_progress(
     opts: &ScanOptions,
     progress: Option<&ScanProgressCounters>,
 ) -> Result<ScanReport> {
-    let canonical_root = std::fs::canonicalize(&opts.root).map_err(|e| {
+    let canonical_root = clean_display_path(std::fs::canonicalize(&opts.root).map_err(|e| {
         StorageError::InvalidArgument(format!(
             "cannot resolve scan path `{}`: {e}",
             opts.root.display()
         ))
-    })?;
+    })?);
 
     let root_meta = std::fs::symlink_metadata(&canonical_root)?;
+    #[cfg(target_os = "linux")]
     let root_dev = root_meta.dev();
     let globset = build_globset(&opts.excludes)?;
 
@@ -370,13 +435,36 @@ pub fn scan_path_with_progress(
     let matched_mount = mounts
         .iter()
         .filter(|m| {
-            root_str == m.mount_point
-                || (m.mount_point == "/" && root_str.starts_with('/'))
-                || root_str.starts_with(&format!("{}/", m.mount_point.trim_end_matches('/')))
+            #[cfg(target_os = "windows")]
+            {
+                let rl = root_str.to_ascii_lowercase();
+                let ml = m.mount_point.to_ascii_lowercase();
+                rl == ml || rl.starts_with(&ml)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                root_str == m.mount_point
+                    || (m.mount_point == "/" && root_str.starts_with('/'))
+                    || root_str.starts_with(&format!("{}/", m.mount_point.trim_end_matches('/')))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            {
+                let _ = (&root_str, m);
+                false
+            }
         })
         .max_by_key(|m| m.mount_point.len());
     let fs_type = matched_mount.map(|m| m.fs_type.clone());
-    let is_mount_root = matched_mount.is_some_and(|m| m.mount_point == root_str);
+    let is_mount_root = matched_mount.is_some_and(|m| {
+        #[cfg(target_os = "windows")]
+        {
+            m.mount_point.eq_ignore_ascii_case(&root_str)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            m.mount_point == root_str
+        }
+    });
 
     if let Some(p) = progress {
         let should_seed_from_mount = is_mount_root
@@ -404,7 +492,7 @@ pub fn scan_path_with_progress(
     }
 
     if !root_meta.is_dir() {
-        let alloc = root_meta.blocks().saturating_mul(512);
+        let alloc = allocated_file_bytes(&canonical_root, &root_meta);
         let apparent = if root_meta.file_type().is_symlink() {
             0
         } else {
@@ -471,6 +559,7 @@ pub fn scan_path_with_progress(
     let mut path_to_idx: HashMap<PathBuf, usize> = HashMap::new();
     path_to_idx.insert(canonical_root.clone(), 0);
 
+    #[cfg(target_os = "linux")]
     let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
     let mut skipped_count: u64 = 0;
     let mut skipped_paths: Vec<String> = Vec::new();
@@ -494,10 +583,21 @@ pub fn scan_path_with_progress(
                 if is_excluded(glob_for_walk.as_ref(), rel, &name) {
                     return false;
                 }
-                if one_fs && entry.file_type().is_dir() {
+                if entry.file_type().is_dir() {
                     if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
-                        if meta.dev() != root_dev {
+                        #[cfg(target_os = "windows")]
+                        if crate::windows::windows_is_reparse_point(&meta) {
                             return false;
+                        }
+                        if one_fs {
+                            #[cfg(target_os = "linux")]
+                            if meta.dev() != root_dev {
+                                return false;
+                            }
+                            #[cfg(target_os = "windows")]
+                            if !crate::windows::windows_same_volume(&root_for_walk, &full_path) {
+                                return false;
+                            }
                         }
                     }
                 }
@@ -537,8 +637,15 @@ pub fn scan_path_with_progress(
             }
         };
 
-        if opts.one_file_system && meta.dev() != root_dev {
-            continue;
+        if opts.one_file_system {
+            #[cfg(target_os = "linux")]
+            if meta.dev() != root_dev {
+                continue;
+            }
+            #[cfg(target_os = "windows")]
+            if !crate::windows::windows_same_volume(&canonical_root, &entry_path) {
+                continue;
+            }
         }
 
         let Some(parent_path) = entry_path.parent() else {
@@ -557,11 +664,14 @@ pub fn scan_path_with_progress(
             }
             (0, 0, 0, None)
         } else {
+            #[cfg(target_os = "linux")]
             let is_dup = meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino()));
+            #[cfg(not(target_os = "linux"))]
+            let is_dup = false;
             if is_dup {
                 (0, 0, 0, None)
             } else {
-                let a = meta.blocks().saturating_mul(512);
+                let a = allocated_file_bytes(&entry_path, &meta);
                 let app = if meta.file_type().is_symlink() {
                     0
                 } else {
@@ -957,6 +1067,7 @@ pub fn render_usage_bar(percentage: f64, width: usize) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn hardlinks_are_counted_only_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -983,6 +1094,7 @@ mod tests {
         assert_eq!(report.tree.file_count, 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn circular_symlinks_do_not_loop_and_are_not_followed() {
         let tmp = tempfile::tempdir().unwrap();

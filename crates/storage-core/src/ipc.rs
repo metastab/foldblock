@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::analyzer::ScanReport;
 use crate::model::{ActionPlan, HealthSeverity, StorageAlert, StorageSnapshot, WaybarOutput};
 
+#[cfg(target_os = "linux")]
 pub fn default_user_socket_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
         return PathBuf::from(dir).join("storage-mgr.sock");
@@ -13,12 +14,26 @@ pub fn default_user_socket_path() -> PathBuf {
     PathBuf::from(format!("/tmp/storage-mgr-{uid}.sock"))
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn default_user_socket_path() -> PathBuf {
+    std::env::temp_dir().join("foldblock.sock")
+}
+
+#[cfg(target_os = "linux")]
 pub fn default_plan_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
         return PathBuf::from(dir).join("storage-mgr/plans");
     }
     let uid = rustix::process::getuid().as_raw();
     PathBuf::from(format!("/tmp/storage-mgr-{uid}/plans"))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn default_plan_dir() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|s| !s.is_empty()) {
+        return PathBuf::from(local).join("Foldblock").join("plans");
+    }
+    std::env::temp_dir().join("foldblock-plans")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

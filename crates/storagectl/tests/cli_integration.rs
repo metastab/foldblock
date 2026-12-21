@@ -186,41 +186,60 @@ fn analyze_json_and_top_files_and_by_ext() {
 
 #[test]
 fn app_list_json_and_protected_remove_guardrail() {
-    let xdg_dir = tempfile::tempdir().expect("temp xdg dir");
-    let apps_dir = xdg_dir.path().join("applications");
-    std::fs::create_dir_all(&apps_dir).expect("create applications dir");
-    std::fs::write(
-        apps_dir.join("foldblock-ci-test.desktop"),
-        "[Desktop Entry]\nType=Application\nName=Foldblock CI Test\nExec=/usr/bin/true\n",
-    )
-    .expect("write dummy desktop entry");
+    #[cfg(target_os = "linux")]
+    {
+        let xdg_dir = tempfile::tempdir().expect("temp xdg dir");
+        let apps_dir = xdg_dir.path().join("applications");
+        std::fs::create_dir_all(&apps_dir).expect("create applications dir");
+        std::fs::write(
+            apps_dir.join("foldblock-ci-test.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Foldblock CI Test\nExec=/usr/bin/true\n",
+        )
+        .expect("write dummy desktop entry");
 
-    let out = Command::new(bin())
-        .env("XDG_DATA_HOME", xdg_dir.path())
-        .args(["app", "list", "--all", "--json"])
-        .output()
-        .expect("run app list --all --json");
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let val: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
-    assert_eq!(val["schema_version"], 1);
-    let arr = val["data"].as_array().expect("data array");
-    assert!(
-        !arr.is_empty(),
-        "expected seeded local desktop entry in app list"
-    );
-    assert!(arr.iter().any(|a| a["name"] == "Foldblock CI Test"));
-
-    let has_pacman = std::path::Path::new("/var/lib/pacman/local").is_dir();
-    if has_pacman {
+        let out = Command::new(bin())
+            .env("XDG_DATA_HOME", xdg_dir.path())
+            .args(["app", "list", "--all", "--json"])
+            .output()
+            .expect("run app list --all --json");
         assert!(
-            arr.iter()
-                .any(|a| a["source"] == "pacman_repo" || a["source"] == "aur_foreign"),
-            "expected installed Arch packages when /var/lib/pacman/local is present"
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
+        let val: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+        assert_eq!(val["schema_version"], 1);
+        let arr = val["data"].as_array().expect("data array");
+        assert!(
+            !arr.is_empty(),
+            "expected seeded local desktop entry in app list"
+        );
+        assert!(arr.iter().any(|a| a["name"] == "Foldblock CI Test"));
+
+        let has_pacman = std::path::Path::new("/var/lib/pacman/local").is_dir();
+        if has_pacman {
+            assert!(
+                arr.iter()
+                    .any(|a| a["source"] == "pacman_repo" || a["source"] == "aur_foreign"),
+                "expected installed Arch packages when /var/lib/pacman/local is present"
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = Command::new(bin())
+            .args(["app", "list", "--all", "--json"])
+            .output()
+            .expect("run app list --all --json");
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let val: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+        assert_eq!(val["schema_version"], 1);
+        assert!(val["data"].is_array());
     }
 
     let rm_out = Command::new(bin())
@@ -240,8 +259,18 @@ fn app_list_json_and_protected_remove_guardrail() {
 #[test]
 fn foldblock_tui_symlink_exits_zero_on_help() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let tui_bin = dir.path().join("foldblock-tui");
-    std::os::unix::fs::symlink(bin(), &tui_bin).expect("symlink foldblock-tui");
+    #[cfg(unix)]
+    let tui_bin = {
+        let p = dir.path().join("foldblock-tui");
+        std::os::unix::fs::symlink(bin(), &p).expect("symlink foldblock-tui");
+        p
+    };
+    #[cfg(windows)]
+    let tui_bin = {
+        let p = dir.path().join("foldblock-tui.exe");
+        std::fs::copy(bin(), &p).expect("copy foldblock-tui.exe");
+        p
+    };
 
     let out = Command::new(&tui_bin)
         .arg("--help")
@@ -255,4 +284,27 @@ fn foldblock_tui_symlink_exits_zero_on_help() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("foldblock-tui"));
     assert!(stdout.contains("--no-daemon"));
+}
+
+#[test]
+fn update_help_and_disabled_json_work_cleanly() {
+    let help = Command::new(bin())
+        .args(["update", "--help"])
+        .output()
+        .expect("run update --help");
+    assert!(help.status.success());
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    assert!(help_out.contains("--check"));
+    assert!(help_out.contains("--open"));
+
+    let disabled = Command::new(bin())
+        .env("FOLDBLOCK_NO_UPDATE_CHECK", "1")
+        .args(["update", "--format", "json"])
+        .output()
+        .expect("run update disabled");
+    assert!(disabled.status.success());
+    let val: Value = serde_json::from_slice(&disabled.stdout).expect("valid JSON");
+    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["data"]["source"], "disabled");
+    assert_eq!(val["data"]["update_available"], false);
 }

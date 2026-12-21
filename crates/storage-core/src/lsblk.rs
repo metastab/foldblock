@@ -176,6 +176,7 @@ pub fn filter_removable_devices(devices: &[BlockDevice]) -> Vec<BlockDevice> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_lsblk_devices() -> Result<Vec<BlockDevice>> {
     let output = std::process::Command::new("/usr/bin/lsblk")
         .args(["-J", "-b", "-o", LSBLK_COLUMNS])
@@ -189,6 +190,11 @@ pub fn read_lsblk_devices() -> Result<Vec<BlockDevice>> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_lsblk_json(&stdout)
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_lsblk_devices() -> Result<Vec<BlockDevice>> {
+    crate::windows::read_windows_devices()
 }
 
 #[cfg(test)]

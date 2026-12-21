@@ -293,6 +293,12 @@ pub enum CleanupTargetKind {
     Aur,
     Journal,
     Shaders,
+    #[cfg(target_os = "windows")]
+    Temp,
+    #[cfg(target_os = "windows")]
+    RecycleBin,
+    #[cfg(target_os = "windows")]
+    DevCache,
 }
 
 impl CleanupTargetKind {
@@ -302,6 +308,12 @@ impl CleanupTargetKind {
             Self::Aur => "aur",
             Self::Journal => "journal",
             Self::Shaders => "shaders",
+            #[cfg(target_os = "windows")]
+            Self::Temp => "temp",
+            #[cfg(target_os = "windows")]
+            Self::RecycleBin => "recyclebin",
+            #[cfg(target_os = "windows")]
+            Self::DevCache => "devcache",
         }
     }
 
@@ -311,6 +323,12 @@ impl CleanupTargetKind {
             "aur" => Some(Self::Aur),
             "journal" => Some(Self::Journal),
             "shaders" | "shader" => Some(Self::Shaders),
+            #[cfg(target_os = "windows")]
+            "temp" => Some(Self::Temp),
+            #[cfg(target_os = "windows")]
+            "recyclebin" | "recycle_bin" | "recycle-bin" => Some(Self::RecycleBin),
+            #[cfg(target_os = "windows")]
+            "devcache" | "dev" | "caches" => Some(Self::DevCache),
             _ => None,
         }
     }

@@ -1,11 +1,19 @@
+#[cfg(target_os = "linux")]
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
+#[cfg(target_os = "windows")]
+use std::os::windows::fs::MetadataExt;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt as WinCommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
+#[cfg(target_os = "linux")]
 use zbus::Connection;
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,7 +51,7 @@ pub struct EntryMetadataDto {
 }
 
 fn find_bin_in_path(program: &str) -> Option<PathBuf> {
-    if program.contains('/') {
+    if program.contains('/') || program.contains('\\') {
         let p = PathBuf::from(program);
         return p.is_file().then_some(p);
     }
@@ -57,6 +65,7 @@ fn find_bin_in_path(program: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "linux")]
 fn detect_terminal_bin() -> Result<PathBuf, String> {
     if let Ok(term) = std::env::var("TERMINAL") {
         let trimmed = term.trim();
@@ -77,6 +86,7 @@ fn detect_terminal_bin() -> Result<PathBuf, String> {
     )
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn format_unix_mode(mode: u32) -> (String, String) {
     let ftype = match mode & 0o170000 {
         0o040000 => 'd',
@@ -147,6 +157,7 @@ pub fn detect_mime_type(path: &Path) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_entry_metadata(path: &Path) -> Result<EntryMetadataDto, String> {
     let lmeta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     let is_symlink = lmeta.file_type().is_symlink();
@@ -178,6 +189,74 @@ pub fn read_entry_metadata(path: &Path) -> Result<EntryMetadataDto, String> {
     })
 }
 
+#[cfg(target_os = "windows")]
+pub fn read_entry_metadata(path: &Path) -> Result<EntryMetadataDto, String> {
+    let lmeta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let is_symlink =
+        lmeta.file_type().is_symlink() || storage_core::windows::windows_is_reparse_point(&lmeta);
+    let symlink_target = if is_symlink {
+        std::fs::read_link(path).ok().map(|t| {
+            storage_core::windows::strip_windows_verbatim_prefix(&t)
+                .to_string_lossy()
+                .into_owned()
+        })
+    } else {
+        None
+    };
+
+    let attrs = lmeta.file_attributes();
+    let kind_ch = if is_symlink {
+        'l'
+    } else if lmeta.is_dir() {
+        'd'
+    } else {
+        '-'
+    };
+    let r_ch = if (attrs & 0x01) != 0 { 'r' } else { 'w' };
+    let h_ch = if (attrs & 0x02) != 0 { 'h' } else { '-' };
+    let s_ch = if (attrs & 0x04) != 0 { 's' } else { '-' };
+    let a_ch = if (attrs & 0x20) != 0 { 'a' } else { '-' };
+    let permissions = format!("{kind_ch}{r_ch}{h_ch}{s_ch}{a_ch}");
+    let mode_octal = if (attrs & 0x01) != 0 {
+        "readonly".to_string()
+    } else {
+        "readwrite".to_string()
+    };
+
+    let mtime_epoch = lmeta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let size_bytes = lmeta.len();
+    let allocated_bytes = if lmeta.is_dir() || is_symlink {
+        0
+    } else {
+        storage_core::windows::windows_allocated_bytes(path, size_bytes)
+    };
+    let mime_type = Some(if is_symlink {
+        "inode/symlink".to_string()
+    } else {
+        detect_mime_type(path)
+    });
+
+    Ok(EntryMetadataDto {
+        path: storage_core::windows::strip_windows_verbatim_prefix(path)
+            .to_string_lossy()
+            .into_owned(),
+        permissions,
+        mode_octal,
+        is_symlink,
+        symlink_target,
+        mtime_epoch,
+        size_bytes,
+        allocated_bytes,
+        mime_type,
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn xdg_application_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -195,6 +274,7 @@ fn xdg_application_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(target_os = "linux")]
 fn mimeapps_list_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -216,6 +296,7 @@ fn mimeapps_list_paths() -> Vec<PathBuf> {
     out
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_desktop_file_content(
     desktop_id: &str,
     desktop_path: &Path,
@@ -294,6 +375,7 @@ pub fn parse_desktop_file_content(
     })
 }
 
+#[cfg(target_os = "linux")]
 fn discover_desktop_apps() -> HashMap<String, DesktopAppEntry> {
     let mut by_id = HashMap::new();
     for dir in xdg_application_dirs() {
@@ -334,6 +416,7 @@ fn discover_desktop_apps() -> HashMap<String, DesktopAppEntry> {
     by_id
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct MimeAssocRank {
     defaults: Vec<String>,
@@ -341,6 +424,7 @@ struct MimeAssocRank {
     removed: HashSet<String>,
 }
 
+#[cfg(target_os = "linux")]
 fn parse_mimeapps_for_type(mime_type: &str) -> MimeAssocRank {
     let mut rank = MimeAssocRank::default();
     let target_lower = mime_type.to_ascii_lowercase();
@@ -410,6 +494,7 @@ fn parse_mimeapps_for_type(mime_type: &str) -> MimeAssocRank {
     rank
 }
 
+#[cfg(target_os = "linux")]
 pub fn list_open_with_apps_for_path(path: &Path) -> Result<OpenWithResponse, String> {
     let canonical = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     let mime_type = detect_mime_type(&canonical);
@@ -480,6 +565,7 @@ pub fn list_open_with_apps_for_path(path: &Path) -> Result<OpenWithResponse, Str
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn split_desktop_exec_tokens(exec: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -514,6 +600,7 @@ pub fn split_desktop_exec_tokens(exec: &str) -> Vec<String> {
     tokens
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn expand_exec_args(tokens: Vec<String>, target_path: &Path) -> (Option<String>, Vec<String>) {
     let target_str = target_path.to_string_lossy().into_owned();
     let mut replaced = false;
@@ -555,6 +642,7 @@ pub fn expand_exec_args(tokens: Vec<String>, target_path: &Path) -> (Option<Stri
     }
 }
 
+#[cfg(target_os = "linux")]
 fn spawn_detached(cmd: &mut Command) -> Result<(), String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -565,6 +653,17 @@ fn spawn_detached(cmd: &mut Command) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch application: {e}"))
 }
 
+#[cfg(target_os = "windows")]
+fn spawn_detached(cmd: &mut Command) -> Result<(), String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .map(|_child| ())
+        .map_err(|e| format!("Failed to launch application: {e}"))
+}
+
+#[cfg(target_os = "linux")]
 pub fn open_path_with_desktop_app(
     path: &Path,
     desktop_id: &str,
@@ -615,12 +714,90 @@ pub fn open_path_with_desktop_app(
     spawn_detached(&mut cmd)
 }
 
+#[cfg(target_os = "windows")]
+pub fn list_open_with_apps_for_path(path: &Path) -> Result<OpenWithResponse, String> {
+    let mime_type = detect_mime_type(path);
+    Ok(OpenWithResponse {
+        mime_type,
+        default_app_id: Some("windows.default".to_string()),
+        recommended: vec![
+            DesktopAppEntry {
+                desktop_id: "windows.default".to_string(),
+                name: "Windows Default App".to_string(),
+                icon: None,
+                exec: "ShellExecuteW (Default Handler)".to_string(),
+                terminal: false,
+                categories: Vec::new(),
+                mime_types: Vec::new(),
+                desktop_path: String::new(),
+                is_default: true,
+            },
+            DesktopAppEntry {
+                desktop_id: "windows.openas".to_string(),
+                name: "Choose Another App (Windows Open With...)".to_string(),
+                icon: None,
+                exec: "rundll32.exe shell32.dll,OpenAs_RunDLL".to_string(),
+                terminal: false,
+                categories: Vec::new(),
+                mime_types: Vec::new(),
+                desktop_path: String::new(),
+                is_default: false,
+            },
+        ],
+        all_apps: Vec::new(),
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub fn open_path_with_desktop_app(
+    path: &Path,
+    desktop_id: &str,
+    _set_default: bool,
+) -> Result<(), String> {
+    let canonical = storage_core::windows::strip_windows_verbatim_prefix(
+        &std::fs::canonicalize(path).map_err(|e| e.to_string())?,
+    );
+    if desktop_id == "windows.openas" {
+        let mut cmd = Command::new("rundll32.exe");
+        cmd.arg("shell32.dll,OpenAs_RunDLL").arg(&canonical);
+        return spawn_detached(&mut cmd);
+    }
+
+    let op_w = storage_core::windows::to_wide_null("open");
+    let file_w = storage_core::windows::to_wide_null(&canonical.to_string_lossy());
+    let dir_s = canonical
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir_w = (!dir_s.is_empty()).then(|| storage_core::windows::to_wide_null(&dir_s));
+    let dir_ptr = dir_w.as_ref().map_or(std::ptr::null(), |buf| buf.as_ptr());
+
+    let mut sei: windows_sys::Win32::UI::Shell::SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<windows_sys::Win32::UI::Shell::SHELLEXECUTEINFOW>() as u32;
+    sei.lpVerb = op_w.as_ptr();
+    sei.lpFile = file_w.as_ptr();
+    sei.lpDirectory = dir_ptr;
+    sei.nShow = 1; // SW_SHOWNORMAL
+    let ok = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteExW(&mut sei) };
+    if ok == 0 {
+        return Err(format!(
+            "Windows ShellExecuteExW failed for `{}`",
+            canonical.display()
+        ));
+    }
+    Ok(())
+}
+
 pub fn open_path_with_custom_command(
     path: &Path,
     program: &str,
     args: Vec<String>,
 ) -> Result<(), String> {
-    let canonical = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let raw_canon = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    let canonical = storage_core::windows::strip_windows_verbatim_prefix(&raw_canon);
+    #[cfg(not(target_os = "windows"))]
+    let canonical = raw_canon;
     let prog = program.trim();
     if prog.is_empty() {
         return Err("Custom command program cannot be empty".to_string());
@@ -645,6 +822,7 @@ pub fn open_path_with_custom_command(
     spawn_detached(&mut cmd)
 }
 
+#[cfg(target_os = "linux")]
 fn encode_file_uri(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let mut encoded = String::from("file://");
@@ -659,6 +837,7 @@ fn encode_file_uri(path: &Path) -> String {
     encoded
 }
 
+#[cfg(target_os = "linux")]
 pub async fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     let uri = encode_file_uri(&canonical);
@@ -695,6 +874,21 @@ pub async fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
     spawn_detached(&mut cmd)
 }
 
+#[cfg(target_os = "windows")]
+pub async fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
+    let canonical = storage_core::windows::strip_windows_verbatim_prefix(
+        &std::fs::canonicalize(path).map_err(|e| e.to_string())?,
+    );
+    let mut cmd = Command::new("explorer.exe");
+    if canonical.parent().is_none() {
+        cmd.arg(&canonical);
+    } else {
+        cmd.raw_arg(format!("/select,\"{}\"", canonical.to_string_lossy()));
+    }
+    spawn_detached(&mut cmd)
+}
+
+#[cfg(target_os = "linux")]
 pub fn open_terminal_at_path(path: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     let target_dir = if canonical.is_dir() {
@@ -711,6 +905,32 @@ pub fn open_terminal_at_path(path: &Path) -> Result<(), String> {
     spawn_detached(&mut cmd)
 }
 
+#[cfg(target_os = "windows")]
+pub fn open_terminal_at_path(path: &Path) -> Result<(), String> {
+    let canonical = storage_core::windows::strip_windows_verbatim_prefix(
+        &std::fs::canonicalize(path).map_err(|e| e.to_string())?,
+    );
+    let target_dir = if canonical.is_dir() {
+        canonical
+    } else {
+        canonical
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or(canonical)
+    };
+    if let Some(wt) = find_bin_in_path("wt.exe") {
+        let mut cmd = Command::new(wt);
+        cmd.arg("-d").arg(&target_dir);
+        if spawn_detached(&mut cmd).is_ok() {
+            return Ok(());
+        }
+    }
+    let mut cmd = Command::new("powershell.exe");
+    cmd.arg("-NoExit").current_dir(&target_dir);
+    spawn_detached(&mut cmd)
+}
+
+#[cfg(target_os = "linux")]
 pub fn copy_text_wayland(text: &str) -> Result<(), String> {
     let mut child = Command::new("wl-copy")
         .stdin(Stdio::piped())
@@ -724,6 +944,33 @@ pub fn copy_text_wayland(text: &str) -> Result<(), String> {
             .map_err(|e| format!("failed to write to wl-copy: {e}"))?;
     }
     let _ = child.wait();
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn copy_text_wayland(text: &str) -> Result<(), String> {
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $v = [Console]::In.ReadToEnd(); Set-Clipboard -Value $v",
+        ])
+        .creation_flags(storage_core::windows::CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Set-Clipboard failed: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("failed to write clipboard text: {e}"))?;
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("Set-Clipboard returned non-zero status".to_string());
+    }
     Ok(())
 }
 

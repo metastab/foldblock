@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  ArrowUpRight,
   Check,
   Maximize2,
   Minimize2,
@@ -10,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState, type RefObject } from "react";
+import type { UpdateCheckResult } from "../../api/types";
 import { AppLogo } from "../common/AppLogo";
 import { MorphingLoader } from "../m3/MorphingLoader";
 
@@ -24,6 +26,8 @@ interface TopSearchBarProps {
   drawerOpen: boolean;
   hasDrawerContent: boolean;
   onToggleDrawer: () => void;
+  updateStatus?: UpdateCheckResult | null;
+  onOpenReleasePage?: (url: string) => void;
 }
 
 export function TopSearchBar({
@@ -37,6 +41,8 @@ export function TopSearchBar({
   drawerOpen,
   hasDrawerContent,
   onToggleDrawer,
+  updateStatus,
+  onOpenReleasePage,
 }: TopSearchBarProps) {
   const [maximized, setMaximized] = useState(false);
 
@@ -158,6 +164,24 @@ export function TopSearchBar({
 
       {/* Right Status & Window Controls */}
       <div className="flex items-center gap-2 shrink-0">
+        {updateStatus?.update_available &&
+          updateStatus.latest_version &&
+          updateStatus.release_url && (
+            <button
+              type="button"
+              onClick={() => onOpenReleasePage?.(updateStatus.release_url!)}
+              title={`Open Foldblock v${updateStatus.latest_version} release page`}
+              className="h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors hover:brightness-110"
+              style={{
+                backgroundColor: "var(--md-sys-color-primary-container)",
+                color: "var(--md-sys-color-on-primary-container)",
+              }}
+            >
+              <span>Update v{updateStatus.latest_version} available</span>
+              <ArrowUpRight size={13} />
+            </button>
+          )}
+
         {hasDrawerContent && (
           <button
             type="button"

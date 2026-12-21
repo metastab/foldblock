@@ -169,7 +169,14 @@ export interface BtrfsStatus {
   note: string | null;
 }
 
-export type CleanupTargetKind = "pacman" | "aur" | "journal" | "shaders";
+export type CleanupTargetKind =
+  | "pacman"
+  | "aur"
+  | "journal"
+  | "shaders"
+  | "temp"
+  | "recyclebin"
+  | "devcache";
 export type RiskTier = "low" | "medium" | "high";
 
 export interface CleanupItem {
@@ -339,6 +346,23 @@ export interface QueuedCleanupArtifact {
   name: string;
   bytes: number;
   badge: string;
+}
+
+export type UpdateCheckStatus =
+  | "up_to_date"
+  | "update_available"
+  | "cached"
+  | "disabled"
+  | "offline";
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string | null;
+  release_url: string | null;
+  update_available: boolean;
+  checked_at_unix: number;
+  source: UpdateCheckStatus;
+  message: string | null;
 }
 
 export interface ThemeSeedInfo {

@@ -81,12 +81,16 @@ const PROTECTED_ROOTS = new Set([
 ]);
 
 function isProtectedNodePath(path: string, mounts: MountStatus[]): boolean {
+  const lower = path.replace(/[\\/]+$/, "").toLowerCase();
   if (
     PROTECTED_ROOTS.has(path) ||
     path.startsWith("/usr/") ||
     path.startsWith("/etc/") ||
     /^\/home\/[^/]+\/?$/.test(path) ||
-    /^\/home\/[^/]+\/\.local(\/share)?\/?$/.test(path)
+    /^\/home\/[^/]+\/\.local(\/share)?\/?$/.test(path) ||
+    /^[a-z]:$/.test(lower) ||
+    /^[a-z]:\\(windows|program files( \(x86\))?|programdata|users\\[^\\]+)$/.test(lower) ||
+    /^[a-z]:\\users\\[^\\]+\\appdata(\\(local|roaming))?$/.test(lower)
   ) {
     return true;
   }
@@ -96,7 +100,11 @@ function isProtectedNodePath(path: string, mounts: MountStatus[]): boolean {
 function findNodeByPath(root: FsNode, targetPath: string): FsNode | null {
   if (root.path === targetPath) return root;
   for (const child of root.children) {
-    if (targetPath === child.path || targetPath.startsWith(`${child.path}/`)) {
+    const childPrefix =
+      child.path.endsWith("/") || child.path.endsWith("\\")
+        ? child.path
+        : `${child.path}${child.path.includes("\\") ? "\\" : "/"}`;
+    if (targetPath === child.path || targetPath.startsWith(childPrefix)) {
       const hit = findNodeByPath(child, targetPath);
       if (hit) return hit;
     }
@@ -152,6 +160,7 @@ export interface NotifyOptions {
 }
 
 interface AnalyzerViewProps {
+  platform?: "linux" | "windows";
   mounts: MountStatus[];
   requestedPath: string | null;
   onClearRequestedPath: () => void;
@@ -165,6 +174,7 @@ interface AnalyzerViewProps {
 }
 
 export function AnalyzerView({
+  platform = "linux",
   mounts,
   requestedPath,
   onClearRequestedPath,
@@ -214,6 +224,12 @@ export function AnalyzerView({
   useEffect(() => {
     saveUiPrefs({ sortMode, viewMode, extScope });
   }, [extScope, sortMode, viewMode]);
+
+  useEffect(() => {
+    if (platform === "windows" && customPath === "/home") {
+      setCustomPath(mounts[0]?.mount_point ?? "C:\\");
+    }
+  }, [customPath, mounts, platform]);
 
   const mountPointSet = useMemo(
     () => new Set(mounts.map((m) => m.mount_point)),
@@ -300,14 +316,14 @@ export function AnalyzerView({
     return findNodeByPath(report.tree, currentDirPath) ?? report.tree;
   }, [report, currentDirPath]);
 
-  // Read .hidden file in active directory when present
+  // Read .hidden file (Linux) or FILE_ATTRIBUTE_HIDDEN|SYSTEM entries (Windows)
   useEffect(() => {
     if (!currentDirNode) {
       setDotHiddenNames(new Set());
       return;
     }
     const hasDotHiddenFile = currentDirNode.children.some((c) => c.name === ".hidden");
-    if (!hasDotHiddenFile) {
+    if (platform !== "windows" && !hasDotHiddenFile) {
       setDotHiddenNames(new Set());
       return;
     }
@@ -323,7 +339,7 @@ export function AnalyzerView({
     return () => {
       cancelled = true;
     };
-  }, [currentDirNode]);
+  }, [currentDirNode, platform]);
 
   const siblingNames = useMemo(
     () => new Set((currentDirNode?.children ?? []).map((c) => c.name)),
@@ -335,14 +351,20 @@ export function AnalyzerView({
     const rootPath = report.tree.path;
     const curPath = currentDirNode.path;
     if (curPath === rootPath) return [{ label: rootPath, path: rootPath }];
+    const sep = rootPath.includes("\\") || curPath.includes("\\") ? "\\" : "/";
     const rel = curPath.startsWith(rootPath)
-      ? curPath.slice(rootPath.length).replace(/^\/+/, "")
+      ? curPath.slice(rootPath.length).replace(/^[\\/]+/, "")
       : curPath;
-    const segments = rel.split("/").filter(Boolean);
+    const segments = rel.split(/[\\/]+/).filter(Boolean);
     const items = [{ label: rootPath, path: rootPath }];
-    let acc = rootPath === "/" ? "" : rootPath;
+    let acc =
+      rootPath === "/"
+        ? ""
+        : rootPath.endsWith(sep)
+          ? rootPath.slice(0, -1)
+          : rootPath;
     for (const seg of segments) {
-      acc = `${acc}/${seg}`;
+      acc = `${acc}${sep}${seg}`;
       items.push({ label: seg, path: acc });
     }
     return items;
@@ -569,7 +591,8 @@ export function AnalyzerView({
           !isProtectedNodePath(n.path, mounts) &&
           !(
             n.path.endsWith("/.local/share/Trash") ||
-            n.path.includes("/.local/share/Trash/")
+            n.path.includes("/.local/share/Trash/") ||
+            n.path.toLowerCase().includes("$recycle.bin")
           ),
       );
       if (valid.length === 0) {
@@ -584,24 +607,30 @@ export function AnalyzerView({
         const trashedPaths = valid.map((n) => n.path);
         const label =
           valid.length === 1
-            ? `Moved "${valid[0].name}" to Trash`
-            : `Moved ${valid.length} items to Trash`;
+            ? `Moved "${valid[0].name}" to ${platform === "windows" ? "Recycle Bin" : "Trash"}`
+            : `Moved ${valid.length} items to ${platform === "windows" ? "Recycle Bin" : "Trash"}`;
         setPendingDelete(null);
         setMultiSelected(new Set());
-        onNotify("success", label, {
-          undoAction: {
-            label: "Undo",
-            onClick: () => {
-              void api
-                .restoreTrashedPaths(trashedPaths)
-                .then((cnt) => {
-                  onNotify("success", `Restored ${cnt} item(s) from Trash`);
-                  void runScan(report.root, true, keepDir);
-                })
-                .catch((err) => onNotify("error", String(err)));
-            },
-          },
-        });
+        onNotify(
+          "success",
+          label,
+          platform === "windows"
+            ? undefined
+            : {
+                undoAction: {
+                  label: "Undo",
+                  onClick: () => {
+                    void api
+                      .restoreTrashedPaths(trashedPaths)
+                      .then((cnt) => {
+                        onNotify("success", `Restored ${cnt} item(s) from Trash`);
+                        void runScan(report.root, true, keepDir);
+                      })
+                      .catch((err) => onNotify("error", String(err)));
+                  },
+                },
+              },
+        );
         await runScan(report.root, true, keepDir);
       } catch (err) {
         onNotify("error", String(err));

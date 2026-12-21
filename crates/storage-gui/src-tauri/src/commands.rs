@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,6 +13,7 @@ use crate::desktop::{
     open_path_with_desktop_app, open_terminal_at_path, read_entry_metadata,
     reveal_path_in_file_manager, EntryMetadataDto, OpenWithResponse,
 };
+#[cfg(target_os = "linux")]
 use crate::polkit_agent::{
     ensure_desktop_polkit_agent, use_external_polkit_agent, PkttyAgentGuard, PolkitAuthBroker,
 };
@@ -19,38 +22,60 @@ use storage_core::analyzer::{
     ScanProgressCounters, ScanReport,
 };
 use storage_core::apps::{
-    clear_app_paths_checked, discover_installed_apps, validate_flatpak_app_id,
-    validate_pacman_package_name, AppDiscoveryEnv, AppSourceKind, InstalledApp,
+    clear_app_paths_checked, discover_installed_apps, AppDiscoveryEnv, AppSourceKind, InstalledApp,
 };
+#[cfg(target_os = "linux")]
+use storage_core::apps::{validate_flatpak_app_id, validate_pacman_package_name};
 use storage_core::build_local_snapshot;
 use storage_core::cleanup::{
     allowed_user_cleanup_roots, build_action_plan, clear_directory_contents_checked,
-    scan_cleanup_plan, verify_action_plan, CleanupScanEnv, DEFAULT_PLAN_TTL_SECS,
+    default_cleanup_targets, scan_cleanup_plan, verify_action_plan, CleanupScanEnv,
+    DEFAULT_PLAN_TTL_SECS,
 };
+#[cfg(target_os = "linux")]
 use storage_core::find_blocking_processes;
+#[cfg(target_os = "linux")]
 use storage_core::ipc::{default_user_socket_path, UserDaemonRequest, UserDaemonResponse};
 use storage_core::lsblk::read_lsblk_devices;
 use storage_core::model::{
-    now_epoch_secs, ActionPlan, BlockDevice, BtrfsSummary, CleanupExecutionResult,
-    CleanupTargetKind, HealthSeverity, MountStatus, SmartHealth, SnapperSnapshot, StorageAlert,
-    ThresholdConfig,
+    now_epoch_secs, ActionPlan, BlockDevice, CleanupExecutionResult, CleanupTargetKind,
+    HealthSeverity, MountStatus, SmartHealth, StorageAlert, ThresholdConfig,
 };
+#[cfg(target_os = "linux")]
+use storage_core::model::{BtrfsSummary, SnapperSnapshot};
+#[cfg(target_os = "linux")]
 use storage_core::mountinfo::{collect_real_mounts, is_system_protected_mount};
+#[cfg(target_os = "linux")]
 use storage_core::smart::parse_smartctl_json;
 use tauri::{AppHandle, Emitter, State};
+#[cfg(target_os = "linux")]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(target_os = "linux")]
 use tokio::net::UnixStream;
 use tokio::sync::Mutex;
+#[cfg(target_os = "linux")]
 use zbus::zvariant::{OwnedObjectPath, Value};
+#[cfg(target_os = "linux")]
 use zbus::Connection;
+
+#[tauri::command]
+pub fn get_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
 
 #[derive(Default)]
 pub struct GuiState {
     pub cleanup_plans: Mutex<HashMap<String, ActionPlan>>,
     pub analyze_cache: Mutex<HashMap<String, ScanReport>>,
+    #[cfg(target_os = "linux")]
     pub polkit_broker: Arc<PolkitAuthBroker>,
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn submit_polkit_auth(
     state: State<'_, GuiState>,
@@ -58,6 +83,16 @@ pub async fn submit_polkit_auth(
     password: Option<String>,
 ) -> Result<bool, String> {
     Ok(state.polkit_broker.submit(request_id, password).await)
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn submit_polkit_auth(
+    _state: State<'_, GuiState>,
+    _request_id: u64,
+    _password: Option<String>,
+) -> Result<bool, String> {
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +116,11 @@ pub struct SysfsDeviceInfo {
     pub temp_celsius: Option<i64>,
 }
 
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BtrfsSummaryPlaceholder {}
+
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Serialize)]
 pub struct BtrfsStatus {
     pub supported: bool,
@@ -88,6 +128,18 @@ pub struct BtrfsStatus {
     pub selected_mount: Option<String>,
     pub summary: Option<BtrfsSummary>,
     pub snapshots: Vec<SnapperSnapshot>,
+    pub active_jobs: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BtrfsStatus {
+    pub supported: bool,
+    pub btrfs_mounts: Vec<MountStatus>,
+    pub selected_mount: Option<String>,
+    pub summary: Option<BtrfsSummaryPlaceholder>,
+    pub snapshots: Vec<serde_json::Value>,
     pub active_jobs: Vec<String>,
     pub note: Option<String>,
 }
@@ -118,6 +170,7 @@ pub struct CleanupProgressEvent {
     pub current_item: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
 async fn try_user_daemon(req: &UserDaemonRequest, timeout: Duration) -> Option<UserDaemonResponse> {
     let sock_path = std::env::var_os("STORAGED_USER_SOCKET")
         .map(PathBuf::from)
@@ -137,6 +190,7 @@ async fn try_user_daemon(req: &UserDaemonRequest, timeout: Duration) -> Option<U
     tokio::time::timeout(timeout, fut).await.ok().flatten()
 }
 
+#[cfg(target_os = "linux")]
 async fn helper_proxy() -> Result<zbus::Proxy<'static>, String> {
     let conn = Connection::system()
         .await
@@ -151,6 +205,7 @@ async fn helper_proxy() -> Result<zbus::Proxy<'static>, String> {
     .map_err(|e| format!("Helper1 D-Bus proxy error: {e}"))
 }
 
+#[cfg(target_os = "linux")]
 fn format_dbus_error(err: zbus::Error) -> String {
     if let zbus::Error::MethodError(name, detail, _) = &err {
         let n = name.as_str();
@@ -179,6 +234,7 @@ fn format_dbus_error(err: zbus::Error) -> String {
 
 #[tauri::command]
 pub async fn get_overview() -> Result<OverviewSnapshot, String> {
+    #[cfg(target_os = "linux")]
     if let Some(UserDaemonResponse::Snapshot { snapshot }) =
         try_user_daemon(&UserDaemonRequest::GetSnapshot, Duration::from_millis(200)).await
     {
@@ -226,6 +282,7 @@ pub async fn list_devices() -> Result<Vec<BlockDevice>, String> {
         .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn get_device_sysfs(kname: String) -> Result<SysfsDeviceInfo, String> {
     if kname.contains('/') || kname.contains("..") || kname.is_empty() {
@@ -273,23 +330,66 @@ pub async fn get_device_sysfs(kname: String) -> Result<SysfsDeviceInfo, String> 
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn get_device_sysfs(kname: String) -> Result<SysfsDeviceInfo, String> {
+    if kname.is_empty() || kname.contains("..") {
+        return Err("invalid device identifier".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        let devices = read_lsblk_devices().unwrap_or_default();
+        let matched = devices.into_iter().find(|d| {
+            d.kname.eq_ignore_ascii_case(&kname)
+                || d.name.eq_ignore_ascii_case(&kname)
+                || d.path.eq_ignore_ascii_case(&kname)
+        });
+        match matched {
+            Some(d) => {
+                let is_nvme = d
+                    .tran
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("nvme"));
+                SysfsDeviceInfo {
+                    rotational: is_nvme.then_some(false),
+                    trim_supported: is_nvme,
+                    scheduler: Some("Windows Storage Stack".to_string()),
+                    temp_celsius: None,
+                }
+            }
+            None => SysfsDeviceInfo {
+                rotational: None,
+                trim_supported: false,
+                scheduler: Some("Windows Storage Stack".to_string()),
+                temp_celsius: None,
+            },
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
 enum HelperOutcome<T> {
     Ok(T),
     FallbackPkexec,
 }
 
+#[cfg(target_os = "linux")]
 fn is_appimage_runtime() -> bool {
     std::env::var_os("APPIMAGE").is_some()
 }
 
+#[cfg(target_os = "linux")]
 fn resolve_host_binary(candidates: &[&str]) -> Option<PathBuf> {
     candidates.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
+#[cfg(target_os = "linux")]
 fn missing_optional_tool_msg(tool: &str, pkg_hint: &str) -> String {
     format!("Optional host tool `{tool}` is not installed ({pkg_hint}).")
 }
 
+#[cfg(target_os = "linux")]
 fn is_helper_unavailable_dbus_error(err: &zbus::Error) -> bool {
     matches!(
         err,
@@ -303,6 +403,7 @@ fn is_helper_unavailable_dbus_error(err: &zbus::Error) -> bool {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn classify_helper_call<T>(res: Result<T, zbus::Error>) -> Result<HelperOutcome<T>, String> {
     match res {
         Ok(val) => Ok(HelperOutcome::Ok(val)),
@@ -311,6 +412,7 @@ fn classify_helper_call<T>(res: Result<T, zbus::Error>) -> Result<HelperOutcome<
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn connect_helper_optional() -> Result<Option<zbus::Proxy<'static>>, String> {
     match helper_proxy().await {
         Ok(proxy) => Ok(Some(proxy)),
@@ -324,6 +426,7 @@ async fn connect_helper_optional() -> Result<Option<zbus::Proxy<'static>>, Strin
     }
 }
 
+#[cfg(target_os = "linux")]
 fn validate_no_forbidden_chars(raw: &str, field: &str) -> Result<(), String> {
     const FORBIDDEN: &[char] = &[
         ';', '&', '|', '$', '`', '\n', '\r', '\0', '<', '>', '(', ')', '{', '}', '*', '?', '~',
@@ -347,6 +450,7 @@ fn validate_no_forbidden_chars(raw: &str, field: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn resolve_block_device_for_pkexec(device_or_uuid: &str) -> Result<PathBuf, String> {
     validate_no_forbidden_chars(device_or_uuid, "device")?;
     let candidate = if device_or_uuid.starts_with('/') {
@@ -376,6 +480,7 @@ fn resolve_block_device_for_pkexec(device_or_uuid: &str) -> Result<PathBuf, Stri
     Ok(canonical)
 }
 
+#[cfg(target_os = "linux")]
 async fn run_with_polkit_guard<T, F, Fut>(
     app: &AppHandle,
     broker: &Arc<PolkitAuthBroker>,
@@ -435,6 +540,7 @@ where
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn run_pkexec_allowlisted(
     app: &AppHandle,
     broker: &Arc<PolkitAuthBroker>,
@@ -502,6 +608,7 @@ async fn run_pkexec_allowlisted(
     Ok(out)
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn read_device_smart(
     app: AppHandle,
@@ -552,6 +659,20 @@ pub async fn read_device_smart(
     }
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn read_device_smart(
+    _app: AppHandle,
+    _state: State<'_, GuiState>,
+    device_or_uuid: String,
+) -> Result<SmartHealth, String> {
+    tokio::task::spawn_blocking(move || storage_core::smart::read_windows_smart(&device_or_uuid))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn device_action(
     app: AppHandle,
@@ -762,6 +883,29 @@ pub async fn device_action(
     }
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn device_action(
+    _app: AppHandle,
+    _state: State<'_, GuiState>,
+    action: String,
+    target: String,
+    _passphrase: Option<String>,
+) -> Result<String, String> {
+    match action.as_str() {
+        "eject" => tokio::task::spawn_blocking(move || {
+            storage_core::windows::windows_eject_volume(&target)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string()),
+        other => Err(format!(
+            "Device action `{other}` is managed by Windows Disk Management / BitLocker."
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn get_btrfs_status(mount: Option<String>) -> Result<BtrfsStatus, String> {
     let (mounts, _) = tokio::task::spawn_blocking(|| {
@@ -865,6 +1009,7 @@ pub async fn get_btrfs_status(mount: Option<String>) -> Result<BtrfsStatus, Stri
     })
 }
 
+#[cfg(target_os = "linux")]
 fn btrfs_fallback_note() -> String {
     if resolve_host_binary(&[
         "/usr/bin/btrfs",
@@ -888,6 +1033,7 @@ fn btrfs_fallback_note() -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn verify_active_btrfs_mount(mount: &str) -> Result<String, String> {
     validate_no_forbidden_chars(mount, "mount")?;
     let canon =
@@ -904,6 +1050,7 @@ fn verify_active_btrfs_mount(mount: &str) -> Result<String, String> {
     Ok(canon_str)
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn btrfs_action(
     app: AppHandle,
@@ -1069,35 +1216,70 @@ pub async fn btrfs_action(
     }
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn get_btrfs_status(_mount: Option<String>) -> Result<BtrfsStatus, String> {
+    Ok(BtrfsStatus {
+        supported: false,
+        btrfs_mounts: Vec::new(),
+        selected_mount: None,
+        summary: None,
+        snapshots: Vec::new(),
+        active_jobs: Vec::new(),
+        note: Some("Btrfs subvolume management is only available on Linux.".to_string()),
+    })
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn btrfs_action(
+    _app: AppHandle,
+    _state: State<'_, GuiState>,
+    _action: String,
+    _mount: String,
+    _dusage: Option<u8>,
+    _description: Option<String>,
+    _snap_id: Option<u64>,
+) -> Result<String, String> {
+    Err("Btrfs actions are only supported on Linux.".to_string())
+}
+
 #[tauri::command]
 pub async fn scan_cleanup(state: State<'_, GuiState>) -> Result<ActionPlan, String> {
-    let targets = vec![
-        CleanupTargetKind::Pacman,
-        CleanupTargetKind::Aur,
-        CleanupTargetKind::Journal,
-        CleanupTargetKind::Shaders,
-    ];
-    let target_strs: Vec<String> = targets.iter().map(|t| t.as_str().to_string()).collect();
+    let targets = default_cleanup_targets();
 
-    let plan = if let Some(UserDaemonResponse::CleanupPlan { plan }) = try_user_daemon(
-        &UserDaemonRequest::ScanCleanup {
-            targets: target_strs,
-            keep_versions: 3,
-        },
-        Duration::from_secs(5),
-    )
-    .await
-    {
-        plan
-    } else {
-        tokio::task::spawn_blocking(move || {
-            let env = CleanupScanEnv::from_process_env();
-            scan_cleanup_plan(&targets, 3, &env)
-        })
+    #[cfg(target_os = "linux")]
+    let plan = {
+        let target_strs: Vec<String> = targets.iter().map(|t| t.as_str().to_string()).collect();
+        if let Some(UserDaemonResponse::CleanupPlan { plan }) = try_user_daemon(
+            &UserDaemonRequest::ScanCleanup {
+                targets: target_strs,
+                keep_versions: 3,
+            },
+            Duration::from_secs(5),
+        )
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?
+        {
+            plan
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let env = CleanupScanEnv::from_process_env();
+                scan_cleanup_plan(&targets, 3, &env)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+        }
     };
+
+    #[cfg(not(target_os = "linux"))]
+    let plan = tokio::task::spawn_blocking(move || {
+        let env = CleanupScanEnv::from_process_env();
+        scan_cleanup_plan(&targets, 3, &env)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
 
     state
         .cleanup_plans
@@ -1161,97 +1343,110 @@ pub async fn execute_cleanup(
 
     let needs_root = exec_plan.items.iter().any(|i| i.requires_root);
     if needs_root {
-        let _ = app.emit(
-            "cleanup-progress",
-            CleanupProgressEvent {
-                percent: 25,
-                message: "Authorizing privileged cleanup targets...".to_string(),
-                current_item: Some("storaged-helper".to_string()),
-            },
-        );
-        let broker = state.polkit_broker.clone();
-        let plan_json = serde_json::to_string(&exec_plan).map_err(|e| e.to_string())?;
-        let digest = exec_plan.plan_digest.clone();
-        let outcome = run_with_polkit_guard(&app, &broker, move |proxy| {
-            let pj = plan_json.clone();
-            let dg = digest.clone();
-            async move {
-                proxy
-                    .call::<_, _, String>("ExecutePlan", &(pj, dg, true))
-                    .await
-            }
-        })
-        .await?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err(
+                "Elevated Linux helper cleanup targets are not supported on this platform."
+                    .to_string(),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = app.emit(
+                "cleanup-progress",
+                CleanupProgressEvent {
+                    percent: 25,
+                    message: "Authorizing privileged cleanup targets...".to_string(),
+                    current_item: Some("storaged-helper".to_string()),
+                },
+            );
+            let broker = state.polkit_broker.clone();
+            let plan_json = serde_json::to_string(&exec_plan).map_err(|e| e.to_string())?;
+            let digest = exec_plan.plan_digest.clone();
+            let outcome = run_with_polkit_guard(&app, &broker, move |proxy| {
+                let pj = plan_json.clone();
+                let dg = digest.clone();
+                async move {
+                    proxy
+                        .call::<_, _, String>("ExecutePlan", &(pj, dg, true))
+                        .await
+                }
+            })
+            .await?;
 
-        match outcome {
-            HelperOutcome::Ok(res_json) => {
-                let root_res: CleanupExecutionResult =
-                    serde_json::from_str(&res_json).map_err(|e| e.to_string())?;
-                executed_items += root_res.executed_items;
-                reclaimed_bytes_estimated =
-                    reclaimed_bytes_estimated.saturating_add(root_res.reclaimed_bytes_estimated);
-                messages.extend(root_res.messages);
-            }
-            HelperOutcome::FallbackPkexec => {
-                for item in exec_plan.items.iter().filter(|i| i.requires_root) {
-                    match item.target {
-                        CleanupTargetKind::Pacman => {
-                            let paccache =
-                                resolve_host_binary(&["/usr/bin/paccache"]).ok_or_else(|| {
-                                    missing_optional_tool_msg(
-                                        "paccache",
-                                        "install `pacman-contrib`",
-                                    )
-                                })?;
-                            let keep = item
-                                .keep_versions
-                                .unwrap_or(exec_plan.keep_versions)
-                                .min(50);
-                            let arg = format!("-rk{keep}");
-                            let out =
-                                run_pkexec_allowlisted(&app, &broker, &paccache, &[&arg]).await?;
-                            if !out.status.success() {
-                                let stderr =
-                                    String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                return Err(if stderr.is_empty() {
-                                    format!("paccache {arg} failed")
-                                } else {
-                                    stderr
-                                });
-                            }
-                            executed_items += 1;
-                            reclaimed_bytes_estimated =
-                                reclaimed_bytes_estimated.saturating_add(item.reclaimable_bytes);
-                            messages.push(format!("paccache {arg} (pkexec): ok"));
-                        }
-                        CleanupTargetKind::Journal => {
-                            let journalctl =
-                                resolve_host_binary(&["/usr/bin/journalctl", "/bin/journalctl"])
+            match outcome {
+                HelperOutcome::Ok(res_json) => {
+                    let root_res: CleanupExecutionResult =
+                        serde_json::from_str(&res_json).map_err(|e| e.to_string())?;
+                    executed_items += root_res.executed_items;
+                    reclaimed_bytes_estimated = reclaimed_bytes_estimated
+                        .saturating_add(root_res.reclaimed_bytes_estimated);
+                    messages.extend(root_res.messages);
+                }
+                HelperOutcome::FallbackPkexec => {
+                    for item in exec_plan.items.iter().filter(|i| i.requires_root) {
+                        match item.target {
+                            CleanupTargetKind::Pacman => {
+                                let paccache = resolve_host_binary(&["/usr/bin/paccache"])
                                     .ok_or_else(|| {
-                                        missing_optional_tool_msg("journalctl", "systemd not found")
+                                        missing_optional_tool_msg(
+                                            "paccache",
+                                            "install `pacman-contrib`",
+                                        )
                                     })?;
-                            let out = run_pkexec_allowlisted(
-                                &app,
-                                &broker,
-                                &journalctl,
-                                &["--vacuum-size=64M"],
-                            )
-                            .await?;
-                            if !out.status.success() {
-                                let stderr =
-                                    String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                return Err(if stderr.is_empty() {
-                                    "journalctl vacuum failed".to_string()
-                                } else {
-                                    stderr
-                                });
+                                let keep = item
+                                    .keep_versions
+                                    .unwrap_or(exec_plan.keep_versions)
+                                    .min(50);
+                                let arg = format!("-rk{keep}");
+                                let out = run_pkexec_allowlisted(&app, &broker, &paccache, &[&arg])
+                                    .await?;
+                                if !out.status.success() {
+                                    let stderr =
+                                        String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                    return Err(if stderr.is_empty() {
+                                        format!("paccache {arg} failed")
+                                    } else {
+                                        stderr
+                                    });
+                                }
+                                executed_items += 1;
+                                reclaimed_bytes_estimated = reclaimed_bytes_estimated
+                                    .saturating_add(item.reclaimable_bytes);
+                                messages.push(format!("paccache {arg} (pkexec): ok"));
                             }
-                            executed_items += 1;
-                            reclaimed_bytes_estimated =
-                                reclaimed_bytes_estimated.saturating_add(item.reclaimable_bytes);
-                            messages.push("journalctl --vacuum-size=64M (pkexec): ok".to_string());
+                            CleanupTargetKind::Journal => {
+                                let journalctl = resolve_host_binary(&[
+                                    "/usr/bin/journalctl",
+                                    "/bin/journalctl",
+                                ])
+                                .ok_or_else(|| {
+                                    missing_optional_tool_msg("journalctl", "systemd not found")
+                                })?;
+                                let out = run_pkexec_allowlisted(
+                                    &app,
+                                    &broker,
+                                    &journalctl,
+                                    &["--vacuum-size=64M"],
+                                )
+                                .await?;
+                                if !out.status.success() {
+                                    let stderr =
+                                        String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                    return Err(if stderr.is_empty() {
+                                        "journalctl vacuum failed".to_string()
+                                    } else {
+                                        stderr
+                                    });
+                                }
+                                executed_items += 1;
+                                reclaimed_bytes_estimated = reclaimed_bytes_estimated
+                                    .saturating_add(item.reclaimable_bytes);
+                                messages
+                                    .push("journalctl --vacuum-size=64M (pkexec): ok".to_string());
+                            }
+                            CleanupTargetKind::Aur | CleanupTargetKind::Shaders => {}
                         }
-                        CleanupTargetKind::Aur | CleanupTargetKind::Shaders => {}
                     }
                 }
             }
@@ -1278,18 +1473,42 @@ pub async fn execute_cleanup(
                 current_item: Some(item.path.clone()),
             },
         );
-        let p = PathBuf::from(&item.path);
-        let roots = allowed_roots.clone();
-        let removed = tokio::task::spawn_blocking(move || {
-            if p.exists() {
-                clear_directory_contents_checked(&p, &roots)
-            } else {
-                Ok(0)
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        let removed = if item.target == CleanupTargetKind::RecycleBin {
+            tokio::task::spawn_blocking(|| {
+                storage_core::windows::empty_windows_recycle_bin().map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??
+        } else {
+            let p = PathBuf::from(&item.path);
+            let roots = allowed_roots.clone();
+            tokio::task::spawn_blocking(move || {
+                if p.exists() {
+                    clear_directory_contents_checked(&p, &roots)
+                } else {
+                    Ok(0)
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+        };
+        #[cfg(not(target_os = "windows"))]
+        let removed = {
+            let p = PathBuf::from(&item.path);
+            let roots = allowed_roots.clone();
+            tokio::task::spawn_blocking(move || {
+                if p.exists() {
+                    clear_directory_contents_checked(&p, &roots)
+                } else {
+                    Ok(0)
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+        };
         executed_items += 1;
         reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
         messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
@@ -1321,7 +1540,18 @@ pub async fn start_analyze(
 ) -> Result<ScanReport, String> {
     let force_refresh = options.force_refresh.unwrap_or(false);
     let canon = std::fs::canonicalize(&path)
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| {
+            #[cfg(target_os = "windows")]
+            {
+                storage_core::windows::strip_windows_verbatim_prefix(&p)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                p.to_string_lossy().into_owned()
+            }
+        })
         .unwrap_or_else(|_| path.clone());
     let cache_key = format!(
         "{}:{}:{}",
@@ -1448,7 +1678,11 @@ pub async fn start_analyze(
 #[tauri::command]
 pub async fn trash_analyzer_path(path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let canonical = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
+        let raw_canon = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        let canonical = storage_core::windows::strip_windows_verbatim_prefix(&raw_canon);
+        #[cfg(not(target_os = "windows"))]
+        let canonical = raw_canon;
         if is_protected_analyzer_path(&canonical) {
             return Err(format!(
                 "Guardrail blocked deleting protected system path `{}`",
@@ -1465,11 +1699,28 @@ pub async fn trash_analyzer_path(path: String) -> Result<(), String> {
 pub async fn delete_analyzer_path(path: String) -> Result<u64, String> {
     tokio::task::spawn_blocking(move || {
         let mut extra_protected = Vec::new();
+        #[cfg(target_os = "linux")]
         if let Some(home) = std::env::var_os("HOME") {
             let h = PathBuf::from(&home);
             extra_protected.push(h.join(".local/share"));
             extra_protected.push(h.join(".local"));
             extra_protected.push(h);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            for var in [
+                "USERPROFILE",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "ProgramData",
+                "SystemRoot",
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+            ] {
+                if let Some(val) = std::env::var_os(var) {
+                    extra_protected.push(PathBuf::from(val));
+                }
+            }
         }
         delete_analyzer_path_checked(Path::new(&path), &extra_protected).map_err(|e| e.to_string())
     })
@@ -1490,6 +1741,10 @@ pub async fn list_apps(scope: String) -> Result<Vec<InstalledApp>, String> {
     let filtered = match scope.as_str() {
         "all" => apps,
         "explicit" => apps.into_iter().filter(|a| a.is_explicit).collect(),
+        "system" => apps
+            .into_iter()
+            .filter(|a| a.source == AppSourceKind::PacmanRepo)
+            .collect(),
         "aur" => apps
             .into_iter()
             .filter(|a| a.source == AppSourceKind::AurForeign)
@@ -1564,6 +1819,19 @@ pub async fn app_action(
                 ));
             }
             let mut msgs = Vec::new();
+            #[cfg(target_os = "windows")]
+            {
+                let _ = (&app_handle, &state);
+                let app_c = app.clone();
+                let msg = tokio::task::spawn_blocking(move || {
+                    storage_core::windows::windows_uninstall_app(&app_c)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                msgs.push(msg);
+            }
+            #[cfg(target_os = "linux")]
             match app.source {
                 AppSourceKind::PacmanRepo | AppSourceKind::AurForeign => {
                     if let Some(ref pkg_name) = app.package_name {
@@ -1658,6 +1926,7 @@ pub async fn app_action(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn normalize_hex_color(raw: &str) -> Option<String> {
     let hex = raw.trim().trim_start_matches('#');
     if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -1667,12 +1936,24 @@ fn normalize_hex_color(raw: &str) -> Option<String> {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_abgr_dword_to_hex(abgr: u32) -> Option<String> {
+    if (abgr & 0x00ff_ffff) == 0 {
+        return None;
+    }
+    let r = (abgr & 0xff) as u8;
+    let g = ((abgr >> 8) & 0xff) as u8;
+    let b = ((abgr >> 16) & 0xff) as u8;
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ThemeSeedInfo {
     pub hex: String,
     pub source: String,
 }
 
+#[cfg(target_os = "linux")]
 fn detect_system_theme_seed() -> Option<ThemeSeedInfo> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
 
@@ -1730,6 +2011,50 @@ fn detect_system_theme_seed() -> Option<ThemeSeedInfo> {
     None
 }
 
+#[cfg(target_os = "windows")]
+fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+    let sub_w = storage_core::windows::to_wide_null(subkey);
+    let val_w = storage_core::windows::to_wide_null(value_name);
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            val_w.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then_some(data)
+}
+
+#[cfg(target_os = "windows")]
+fn detect_system_theme_seed() -> Option<ThemeSeedInfo> {
+    let candidates = [
+        (r"Software\Microsoft\Windows\DWM", "AccentColor"),
+        (
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+            "AccentColorMenu",
+        ),
+    ];
+    for (subkey, val_name) in candidates {
+        if let Some(abgr) = read_hkcu_dword(subkey, val_name) {
+            if let Some(hex) = windows_abgr_dword_to_hex(abgr) {
+                return Some(ThemeSeedInfo {
+                    hex,
+                    source: "Windows Accent".to_string(),
+                });
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub fn read_system_theme_seed() -> Option<String> {
     detect_system_theme_seed().map(|s| s.hex)
@@ -1740,6 +2065,7 @@ pub fn read_system_theme_info() -> Option<ThemeSeedInfo> {
     detect_system_theme_seed()
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn read_dot_hidden(dir: String) -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(move || {
@@ -1757,6 +2083,30 @@ pub async fn read_dot_hidden(dir: String) -> Result<Vec<String>, String> {
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn read_dot_hidden(dir: String) -> Result<Vec<String>, String> {
+    use std::os::windows::fs::MetadataExt;
+    tokio::task::spawn_blocking(move || {
+        let mut hidden = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return hidden;
+        };
+        for ent in entries.flatten() {
+            if let Ok(meta) = ent.metadata() {
+                let attrs = meta.file_attributes();
+                // FILE_ATTRIBUTE_HIDDEN (0x2) | FILE_ATTRIBUTE_SYSTEM (0x4)
+                if (attrs & 0x06) != 0 {
+                    hidden.push(ent.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        hidden
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn get_entry_metadata(path: String) -> Result<EntryMetadataDto, String> {
     tokio::task::spawn_blocking(move || read_entry_metadata(Path::new(&path)))
@@ -1764,6 +2114,7 @@ pub async fn get_entry_metadata(path: String) -> Result<EntryMetadataDto, String
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn restore_trashed_paths(paths: Vec<String>) -> Result<usize, String> {
     tokio::task::spawn_blocking(move || {
@@ -1794,6 +2145,15 @@ pub async fn restore_trashed_paths(paths: Vec<String>) -> Result<usize, String> 
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn restore_trashed_paths(_paths: Vec<String>) -> Result<usize, String> {
+    Err(
+        "Direct undo restore is only supported on Linux FreeDesktop Trash; restore items from the Windows Recycle Bin."
+            .to_string(),
+    )
 }
 
 #[tauri::command]
@@ -1848,10 +2208,55 @@ pub async fn copy_text(text: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn get_cached_update_status(
+) -> Result<storage_core::update_check::UpdateCheckResult, String> {
+    tokio::task::spawn_blocking(|| {
+        let cur = storage_core::update_check::current_package_version();
+        if storage_core::update_check::is_update_check_disabled() {
+            return storage_core::update_check::disabled_result(cur);
+        }
+        storage_core::update_check::read_cached_update_check().unwrap_or_else(|| {
+            storage_core::update_check::UpdateCheckResult {
+                current_version: cur.to_string(),
+                latest_version: None,
+                release_url: None,
+                update_available: false,
+                checked_at_unix: 0,
+                source: storage_core::update_check::UpdateCheckStatus::UpToDate,
+                message: None,
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    force: bool,
+) -> Result<storage_core::update_check::UpdateCheckResult, String> {
+    tokio::task::spawn_blocking(move || storage_core::update_check::check_for_updates(force))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn open_release_page(app: AppHandle, url: String) -> Result<(), String> {
+    if !storage_core::update_check::is_valid_release_url(&url) {
+        return Err(format!("Blocked invalid release URL `{url}`"));
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|e| format!("Failed to open release page: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pkexec_device_validator_blocks_injection_and_traversal() {
         assert!(resolve_block_device_for_pkexec("/dev/nvme0n1;id").is_err());
@@ -1860,10 +2265,24 @@ mod tests {
         assert!(resolve_block_device_for_pkexec("").is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn missing_tool_note_is_calm_and_descriptive() {
         let note = missing_optional_tool_msg("smartctl", "install `smartmontools`");
         assert!(note.contains("Optional host tool"));
         assert!(note.contains("smartctl"));
+    }
+
+    #[test]
+    fn windows_abgr_converts_to_rgb_hex() {
+        assert_eq!(
+            windows_abgr_dword_to_hex(0xFFD47800),
+            Some("#0078D4".to_string())
+        );
+        assert_eq!(windows_abgr_dword_to_hex(0x00000000), None);
+        assert_eq!(
+            normalize_hex_color(" #aabbcc "),
+            Some("#AABBCC".to_string())
+        );
     }
 }

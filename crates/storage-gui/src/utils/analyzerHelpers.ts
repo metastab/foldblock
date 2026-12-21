@@ -16,6 +16,18 @@ const SYSTEM_MOUNT_ROOT_NAMES = new Set([
   "snap",
 ]);
 
+const WINDOWS_SYSTEM_ROOT_NAMES = new Set([
+  "$recycle.bin",
+  "system volume information",
+  "pagefile.sys",
+  "hiberfil.sys",
+  "swapfile.sys",
+  "recovery",
+  "config.msi",
+  "msocache",
+  "perflogs",
+]);
+
 const COMPOUND_TAR_EXTS = [
   "tar.zst",
   "tar.gz",
@@ -141,10 +153,16 @@ export function classifyHiddenOrSystem(
     return { hidden: true, reason: "dotfile" };
   }
   if (
-    (currentDirPath === "/" || mountPointSet.has(currentDirPath)) &&
-    SYSTEM_MOUNT_ROOT_NAMES.has(entry.name)
+    currentDirPath === "/" ||
+    mountPointSet.has(currentDirPath) ||
+    /^[A-Za-z]:\\?$/.test(currentDirPath)
   ) {
-    return { hidden: true, reason: "system" };
+    if (
+      SYSTEM_MOUNT_ROOT_NAMES.has(entry.name) ||
+      WINDOWS_SYSTEM_ROOT_NAMES.has(entry.name.toLowerCase())
+    ) {
+      return { hidden: true, reason: "system" };
+    }
   }
   return { hidden: false };
 }
@@ -241,24 +259,30 @@ export function computeSubtreeExtensions(
 }
 
 export function formatMiddleEllipsisPath(fullPath: string, maxLen = 42): string {
-  const homeMatch = /^(\/home\/[^/]+)(\/.*)?$/.exec(fullPath);
-  const compact = homeMatch ? `~${homeMatch[2] ?? ""}` : fullPath;
+  const winHomeMatch = /^([A-Za-z]:\\Users\\[^\\]+)(\\.*)?$/i.exec(fullPath);
+  const unixHomeMatch = /^(\/home\/[^/]+)(\/.*)?$/.exec(fullPath);
+  const compact = winHomeMatch
+    ? `~${winHomeMatch[2] ?? ""}`
+    : unixHomeMatch
+      ? `~${unixHomeMatch[2] ?? ""}`
+      : fullPath;
   if (compact.length <= maxLen) return compact;
 
-  const parts = compact.split("/");
+  const sep = fullPath.includes("\\") ? "\\" : "/";
+  const parts = compact.split(/[\\/]/);
   if (parts.length <= 3) {
     const head = compact.slice(0, Math.floor(maxLen / 2) - 1);
     const tail = compact.slice(-(Math.floor(maxLen / 2) - 1));
     return `${head}…${tail}`;
   }
-  const first = parts[0] || "/";
+  const first = parts[0] || sep;
   const second = parts[1] ?? "";
   const last = parts[parts.length - 1] ?? "";
-  const prefix = `${first === "/" ? "" : first}/${second}`;
-  const candidate = `${prefix}/…/${last}`;
+  const prefix = `${first === sep ? "" : first}${sep}${second}`;
+  const candidate = `${prefix}${sep}…${sep}${last}`;
   if (candidate.length <= maxLen) return candidate;
   const availTail = Math.max(10, maxLen - prefix.length - 4);
-  return `${prefix}/…/${last.slice(-availTail)}`;
+  return `${prefix}${sep}…${sep}${last.slice(-availTail)}`;
 }
 
 export async function copyPathToClipboard(text: string): Promise<void> {
@@ -324,7 +348,7 @@ export function extensionKeyForPath(
   mimeType?: string,
 ): string {
   if (isDir) return "ext:__dir__";
-  const slashIdx = fullPath.lastIndexOf("/");
+  const slashIdx = Math.max(fullPath.lastIndexOf("/"), fullPath.lastIndexOf("\\"));
   const base = slashIdx >= 0 ? fullPath.slice(slashIdx + 1) : fullPath;
   const lower = base.toLowerCase();
   for (const compound of COMPOUND_TAR_EXTS) {

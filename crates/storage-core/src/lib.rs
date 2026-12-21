@@ -9,6 +9,9 @@ pub mod model;
 pub mod mountinfo;
 pub mod smart;
 pub mod snapper;
+pub mod update_check;
+#[cfg(any(target_os = "windows", test))]
+pub mod windows;
 
 use std::path::Path;
 
@@ -108,6 +111,7 @@ fn format_mount_tooltip_line(m: &MountStatus) -> String {
 /// Inspect `/proc/*/fd` (with `/usr/bin/fuser -m` fallback if available) for processes
 /// holding open file descriptors under `target_path`.
 /// Never fails if `/proc` entries are unreadable due to permissions.
+#[cfg(target_os = "linux")]
 pub fn find_blocking_processes(target_path: &Path) -> Vec<model::BlockingProcess> {
     let mut blockers = Vec::new();
     let target_str = target_path.to_string_lossy();
@@ -179,4 +183,9 @@ pub fn find_blocking_processes(target_path: &Path) -> Vec<model::BlockingProcess
     }
 
     blockers
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn find_blocking_processes(_target_path: &Path) -> Vec<model::BlockingProcess> {
+    Vec::new()
 }

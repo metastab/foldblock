@@ -35,6 +35,7 @@ function artifactKey(a: QueuedCleanupArtifact): string {
 }
 
 interface CleanupViewProps {
+  platform?: "linux" | "windows";
   refreshTick: number;
   searchQuery: string;
   drawerOpen: boolean;
@@ -47,6 +48,7 @@ interface CleanupViewProps {
 }
 
 export function CleanupView({
+  platform = "linux",
   refreshTick,
   searchQuery,
   drawerOpen,
@@ -424,7 +426,11 @@ export function CleanupView({
           <EmptyStateCard
             icon={<Sparkles size={26} />}
             title="System Already Tidy"
-            message="No reclaimable pacman, AUR, journal, or GPU shader caches exceeded cleanup thresholds."
+            message={
+              platform === "windows"
+                ? "No reclaimable Windows Temp, Recycle Bin, dev caches, or shader caches exceeded cleanup thresholds."
+                : "No reclaimable pacman, AUR, journal, or GPU shader caches exceeded cleanup thresholds."
+            }
           />
         ) : (
           filteredItems.length > 0 && (

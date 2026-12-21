@@ -23,8 +23,11 @@ use storage_core::apps::{filter_apps, sort_apps, AppFilterMode, AppSortMode, Ins
 use storage_core::cleanup::{build_action_plan, DEFAULT_PLAN_TTL_SECS};
 use storage_core::error::{Result, StorageError};
 use storage_core::model::{
-    format_bytes_iec, now_epoch_secs, ActionPlan, BlockDevice, CleanupTargetKind, HealthSeverity,
-    StorageSnapshot,
+    format_bytes_iec, now_epoch_secs, ActionPlan, BlockDevice, HealthSeverity, StorageSnapshot,
+};
+use storage_core::update_check::{
+    check_for_updates, is_cache_fresh, is_update_check_disabled, read_cached_update_check,
+    UpdateCheckResult, UpdateCheckStatus, CACHE_TTL_SECS,
 };
 
 use crate::client;
@@ -159,6 +162,7 @@ struct AppState {
     cleaning_banner: Option<String>,
     analyzer: AnalyzerState,
     apps: AppsState,
+    cached_update: Option<UpdateCheckResult>,
     status_line: String,
 }
 
@@ -194,6 +198,21 @@ async fn run_tui_with(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
+    let initial_update = read_cached_update_check();
+    let should_refresh_update = !is_update_check_disabled()
+        && !initial_update.as_ref().is_some_and(|c| {
+            is_cache_fresh(c, now_epoch_secs(), CACHE_TTL_SECS)
+                && c.source != UpdateCheckStatus::Offline
+        });
+    let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel();
+    if should_refresh_update {
+        tokio::spawn(async move {
+            if let Ok(res) = tokio::task::spawn_blocking(|| check_for_updates(false)).await {
+                let _ = update_tx.send(res);
+            }
+        });
+    }
+
     let mut state = AppState {
         tab: initial_tab,
         selected: 0,
@@ -204,6 +223,7 @@ async fn run_tui_with(
         cleaning_banner: None,
         analyzer: AnalyzerState::default(),
         apps: AppsState::default(),
+        cached_update: initial_update,
         status_line: default_footer_hint(initial_tab),
     };
 
@@ -214,6 +234,9 @@ async fn run_tui_with(
     }
 
     loop {
+        while let Ok(updated) = update_rx.try_recv() {
+            state.cached_update = Some(updated);
+        }
         if state.tab == ActiveTab::Applications && !state.apps.loaded {
             perform_apps_scan(&mut terminal, &mut state).await;
         }
@@ -705,12 +728,7 @@ async fn perform_app_action(
 async fn scan_default_cleanup(no_daemon: bool) -> Result<ActionPlan> {
     client::scan_cleanup(
         no_daemon,
-        vec![
-            CleanupTargetKind::Pacman,
-            CleanupTargetKind::Aur,
-            CleanupTargetKind::Journal,
-            CleanupTargetKind::Shaders,
-        ],
+        storage_core::cleanup::default_cleanup_targets(),
         3,
     )
     .await
@@ -1094,7 +1112,7 @@ fn draw_ui(frame: &mut Frame, state: &AppState) {
             Span::raw(format!(" /{}", state.apps.search_query)),
         ])
     } else {
-        Line::from(vec![
+        let mut spans = vec![
             Span::styled(
                 format!(
                     " {} ",
@@ -1106,7 +1124,20 @@ fn draw_ui(frame: &mut Frame, state: &AppState) {
             ),
             Span::raw(" | "),
             Span::raw(&state.status_line),
-        ])
+        ];
+        if let Some(ver) = state
+            .cached_update
+            .as_ref()
+            .filter(|u| u.update_available)
+            .and_then(|u| u.latest_version.as_deref())
+        {
+            spans.push(Span::raw("  |  "));
+            spans.push(Span::styled(
+                format!("v{ver} available · storagectl update --open"),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        Line::from(spans)
     };
     let footer = Paragraph::new(footer_text).block(Block::default().borders(Borders::ALL));
     frame.render_widget(footer, chunks[2]);

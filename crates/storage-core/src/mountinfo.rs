@@ -145,9 +145,15 @@ pub fn parse_mountinfo(content: &str) -> Result<Vec<MountInfo>> {
     Ok(mounts)
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_proc_mountinfo() -> Result<Vec<MountInfo>> {
     let content = std::fs::read_to_string("/proc/self/mountinfo")?;
     parse_mountinfo(&content)
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_proc_mountinfo() -> Result<Vec<MountInfo>> {
+    crate::windows::enumerate_windows_mounts()
 }
 
 pub fn is_virtual_fs(fs_type: &str, mount_point: &str) -> bool {
@@ -168,8 +174,14 @@ pub fn is_boot_mount(mount_point: &str) -> bool {
     matches!(mount_point, "/boot" | "/efi" | "/boot/efi")
 }
 
+#[cfg(target_os = "linux")]
 pub fn is_system_protected_mount(mount_point: &str) -> bool {
     matches!(mount_point, "/" | "/boot" | "/efi" | "/boot/efi")
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_system_protected_mount(mount_point: &str) -> bool {
+    crate::windows::is_windows_system_drive(mount_point)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -183,6 +195,7 @@ pub struct StatVfsBytes {
     pub used_inodes: u64,
 }
 
+#[cfg(target_os = "linux")]
 pub fn statvfs_bytes(path: &Path) -> Result<StatVfsBytes> {
     let st = rustix::fs::statvfs(path)
         .map_err(|e| StorageError::Io(std::io::Error::from_raw_os_error(e.raw_os_error())))?;
@@ -208,6 +221,11 @@ pub fn statvfs_bytes(path: &Path) -> Result<StatVfsBytes> {
         free_inodes,
         used_inodes,
     })
+}
+
+#[cfg(target_os = "windows")]
+pub fn statvfs_bytes(path: &Path) -> Result<StatVfsBytes> {
+    crate::windows::statvfs_bytes_windows(path)
 }
 
 pub fn evaluate_mount_status(

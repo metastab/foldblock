@@ -36,6 +36,7 @@ const NAV_ITEMS: NavItem[] = [
 
 interface NavRailProps {
   activeTab: NavTabId;
+  hiddenTabs?: NavTabId[];
   expanded: boolean;
   onToggleExpanded: () => void;
   onSelectTab: (tab: NavTabId) => void;
@@ -72,6 +73,7 @@ function MenuOpenIcon() {
  */
 export function NavRail({
   activeTab,
+  hiddenTabs = [],
   expanded,
   onToggleExpanded,
   onSelectTab,
@@ -138,7 +140,7 @@ export function NavRail({
             expanded ? "gap-1 px-2" : "items-center gap-2 px-1.5"
           }`}
         >
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => !hiddenTabs.includes(item.id)).map((item) => {
             const Icon = item.icon;
             const active = item.id === activeTab;
             const badge = badgeFor(item.id);

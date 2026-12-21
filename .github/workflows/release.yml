@@ -191,9 +191,145 @@ jobs:
             dist/foldblock-*.pkg.tar.zst*
           if-no-files-found: error
 
+  build-windows-cli:
+    name: Build Windows CLI/TUI Zip (Zero GUI Deps)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain (Windows MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ inputs.version }}" -ne "") {
+            $v = "${{ inputs.version }}"
+          } elseif ("$env:GITHUB_REF" -like "refs/tags/v*") {
+            $v = "$env:GITHUB_REF".Substring("refs/tags/v".Length)
+          } else {
+            $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            $v = $m.Matches[0].Groups[1].Value
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Test & lint Windows CLI crates
+        shell: pwsh
+        run: |
+          cargo clippy -p storage-core -p storagectl --all-targets -- -D warnings
+          cargo test -p storage-core -p storagectl --locked
+
+      - name: Build Windows CLI/TUI zip
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p storagectl
+          $ver = "${{ steps.ver.outputs.version }}"
+          $stage = "dist\win-cli-stage"
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item "target\release\storagectl.exe" "$stage\storagectl.exe" -Force
+          Copy-Item "target\release\storagectl.exe" "$stage\foldblock-cli.exe" -Force
+          Copy-Item "target\release\storagectl.exe" "$stage\foldblock-tui.exe" -Force
+          $zipName = "foldblock-cli-$ver-windows-x86_64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$zipName" -Force
+          Remove-Item -Recurse -Force $stage
+          $hash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zipName" | Out-File -Encoding ascii "dist\$zipName.sha256"
+
+      - name: Upload Windows CLI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: foldblock-windows-cli
+          path: |
+            dist/foldblock-cli-*-windows-x86_64.zip
+            dist/foldblock-cli-*-windows-x86_64.zip.sha256
+          if-no-files-found: error
+
+  build-windows-gui:
+    name: Build Windows GUI Installers (NSIS EXE + WiX MSI)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain (Windows MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: crates/storage-gui/package-lock.json
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ inputs.version }}" -ne "") {
+            $v = "${{ inputs.version }}"
+          } elseif ("$env:GITHUB_REF" -like "refs/tags/v*") {
+            $v = "$env:GITHUB_REF".Substring("refs/tags/v".Length)
+          } else {
+            $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            $v = $m.Matches[0].Groups[1].Value
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Install & build frontend assets
+        working-directory: crates/storage-gui
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+
+      - name: Clippy & workspace tests on Windows
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build Tauri NSIS (.exe) & MSI installers
+        working-directory: crates/storage-gui
+        shell: pwsh
+        run: |
+          npx tauri build --bundles nsis,msi --ci -- --locked
+
+      - name: Collect & hash Windows installer artifacts
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exe = Get-ChildItem -Path "target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
+          $msi = Get-ChildItem -Path "target\release\bundle\msi\*.msi" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS setup.exe bundle not found" }
+          if (-not $msi) { throw "WiX .msi bundle not found" }
+          Copy-Item $exe.FullName "dist\Foldblock-$ver-x64-setup.exe" -Force
+          Copy-Item $msi.FullName "dist\Foldblock-$ver-x64.msi" -Force
+          foreach ($name in @("Foldblock-$ver-x64-setup.exe", "Foldblock-$ver-x64.msi")) {
+            $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $name" | Out-File -Encoding ascii "dist\$name.sha256"
+          }
+
+      - name: Upload Windows GUI installers
+        uses: actions/upload-artifact@v7
+        with:
+          name: foldblock-windows-gui
+          path: |
+            dist/Foldblock-*-x64-setup.exe*
+            dist/Foldblock-*-x64.msi*
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-cli-tarball, build-gui-appimage, build-arch-pkg]
+    needs: [build-cli-tarball, build-gui-appimage, build-arch-pkg, build-windows-cli, build-windows-gui]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     permissions:
@@ -209,7 +345,7 @@ jobs:
         run: |
           cd release-artifacts
           rm -f SHA256SUMS
-          for f in *.tar.gz *.AppImage *.pkg.tar.zst; do
+          for f in *.tar.gz *.AppImage *.pkg.tar.zst *.exe *.msi *.zip; do
             [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS
           done
           cat SHA256SUMS
@@ -221,6 +357,9 @@ jobs:
             release-artifacts/*.tar.gz
             release-artifacts/*.AppImage
             release-artifacts/*.pkg.tar.zst
+            release-artifacts/*.exe
+            release-artifacts/*.msi
+            release-artifacts/*.zip
             release-artifacts/SHA256SUMS
           body: |
             ## Foldblock Release `${{ github.ref_name }}`
@@ -230,9 +369,13 @@ jobs:
             ### 1. Desktop GUI + CLI / TUI (All-in-One)
             - **Arch / CachyOS standalone package:** `foldblock-*.pkg.tar.zst` (`pacman -U` single-file install — includes `foldblock`, `foldblock-cli`, `foldblock-tui`, `storaged-user`, `storaged-helper`, systemd, D-Bus, Polkit, and desktop icons)
             - **Portable Linux AppImage:** `Foldblock-*-x86_64.AppImage` (cross-distro standalone desktop app with native Wayland/Hyprland `AppRun` and automatic `pkexec` / unprivileged fallbacks)
+            - **Windows 10/11 Installers (x86_64):** `Foldblock-*-x64-setup.exe` (NSIS user installer) or `Foldblock-*-x64.msi` (WiX Windows Installer)
 
             ### 2. CLI / TUI Only (Lightweight — Zero GUI / WebKitGTK Dependencies)
             - **Arch / CachyOS headless package:** `foldblock-cli-*.pkg.tar.zst` (`pacman -U`, standalone CLI/TUI + daemons for headless hosts)
             - **Portable Linux tarball (`glibc >= 2.35`):** `foldblock-cli-*-linux-x86_64.tar.gz`
+            - **Windows CLI / TUI archive (x86_64):** `foldblock-cli-*-windows-x86_64.zip` (`foldblock-cli.exe`, `foldblock-tui.exe`, `storagectl.exe`)
+
+            Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
 
             Verify downloads with `sha256sum -c SHA256SUMS`.

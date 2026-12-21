@@ -218,6 +218,11 @@ pub fn parse_smartctl_json(device_fallback: &str, json_str: &str) -> Result<Smar
     })
 }
 
+#[cfg(target_os = "windows")]
+pub fn read_windows_smart(device_or_kname: &str) -> Result<SmartHealth> {
+    crate::windows::read_windows_smart(device_or_kname)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

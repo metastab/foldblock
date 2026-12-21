@@ -6,6 +6,7 @@ import type {
   OverviewSnapshot,
   PolkitAuthPromptEvent,
   QueuedCleanupArtifact,
+  UpdateCheckResult,
 } from "./api/types";
 import { PolkitAuthModal } from "./components/common/PolkitAuthModal";
 import { NavRail, type NavTabId } from "./components/layout/NavRail";
@@ -54,6 +55,7 @@ const SEARCH_PLACEHOLDERS: Record<NavTabId, string> = {
 };
 
 export function App() {
+  const [platform, setPlatform] = useState<"linux" | "windows">("linux");
   const [activeTab, setActiveTab] = useState<NavTabId>("overview");
   const [searchQuery, setSearchQuery] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -76,6 +78,74 @@ export function App() {
   const [polkitPrompt, setPolkitPrompt] = useState<PolkitAuthPromptEvent | null>(null);
   const [prefs, setPrefs] = useState<ThemePreferences>(() => loadThemePreferences());
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getCachedUpdateStatus()
+      .then((cached) => {
+        if (cancelled) return;
+        setUpdateStatus(cached);
+        const nowSecs = Math.floor(Date.now() / 1000);
+        const isStale =
+          cached.checked_at_unix === 0 || nowSecs - cached.checked_at_unix >= 86_400;
+        if (cached.source !== "disabled" && isStale) {
+          api
+            .checkForUpdates(false)
+            .then((fresh) => {
+              if (!cancelled && fresh.source !== "offline") {
+                setUpdateStatus(fresh);
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    setCheckingUpdates(true);
+    try {
+      const next = await api.checkForUpdates(true);
+      setUpdateStatus(next);
+    } catch {
+      // Keep quiet on unexpected IPC failure
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  const handleOpenReleasePage = useCallback((url: string) => {
+    api.openReleasePage(url).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    api
+      .getPlatform()
+      .then((p) => {
+        if (p === "windows" || p === "linux") {
+          setPlatform(p);
+          if (p === "windows") {
+            setActiveTab((cur) => (cur === "btrfs" ? "overview" : cur));
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const hiddenTabs = useMemo<NavTabId[]>(
+    () => (platform === "windows" ? ["btrfs"] : []),
+    [platform],
+  );
+  const visibleTabOrder = useMemo(
+    () => TAB_ORDER.filter((t) => !hiddenTabs.includes(t)),
+    [hiddenTabs],
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const refreshFeedbackTimerRef = useRef<number | null>(null);
@@ -245,7 +315,7 @@ export function App() {
       }
 
       if (e.key >= "1" && e.key <= "6") {
-        const nextTab = TAB_ORDER[Number(e.key) - 1];
+        const nextTab = visibleTabOrder[Number(e.key) - 1];
         if (nextTab) {
           e.preventDefault();
           setActiveTab(nextTab);
@@ -268,7 +338,7 @@ export function App() {
       window.removeEventListener("mousedown", onPreventBrowserHistoryMouseNav, true);
       window.removeEventListener("auxclick", onPreventBrowserHistoryMouseNav, true);
     };
-  }, [searchQuery, themeOpen]);
+  }, [polkitPrompt, searchQuery, themeOpen, visibleTabOrder]);
 
   const handleAnalyzeMount = useCallback((mountPoint: string) => {
     setAnalyzerRequestedPath(mountPoint);
@@ -349,7 +419,11 @@ export function App() {
           <TopSearchBar
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
-            searchPlaceholder={SEARCH_PLACEHOLDERS[activeTab]}
+            searchPlaceholder={
+              platform === "windows" && activeTab === "apps"
+                ? "Search installed Windows applications..."
+                : SEARCH_PLACEHOLDERS[activeTab]
+            }
             searchInputRef={searchInputRef}
             isRefreshing={loadingOverview || manualRefreshing}
             justRefreshed={justRefreshed}
@@ -357,11 +431,14 @@ export function App() {
             drawerOpen={drawerOpen}
             hasDrawerContent
             onToggleDrawer={() => setDrawerOpen((d) => !d)}
+            updateStatus={updateStatus}
+            onOpenReleasePage={handleOpenReleasePage}
           />
 
           <div className="flex-1 min-h-0 flex gap-2 pr-1 pb-1">
             <NavRail
               activeTab={activeTab}
+              hiddenTabs={hiddenTabs}
               expanded={navExpanded}
               onToggleExpanded={() => {
                 setNavExpanded((prev) => {
@@ -401,6 +478,7 @@ export function App() {
 
               {activeTab === "devices" && (
                 <DevicesView
+                  platform={platform}
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
                   drawerOpen={drawerOpen}
@@ -411,7 +489,7 @@ export function App() {
                 />
               )}
 
-              {activeTab === "btrfs" && (
+              {activeTab === "btrfs" && platform !== "windows" && (
                 <BtrfsView
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
@@ -424,6 +502,7 @@ export function App() {
 
               {activeTab === "cleanup" && (
                 <CleanupView
+                  platform={platform}
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
                   drawerOpen={drawerOpen}
@@ -440,6 +519,7 @@ export function App() {
 
               {activeTab === "analyzer" && (
                 <AnalyzerView
+                  platform={platform}
                   mounts={overview?.mounts ?? []}
                   requestedPath={analyzerRequestedPath}
                   onClearRequestedPath={() => setAnalyzerRequestedPath(null)}
@@ -455,6 +535,7 @@ export function App() {
 
               {activeTab === "apps" && (
                 <AppsView
+                  platform={platform}
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
                   drawerOpen={drawerOpen}
@@ -467,10 +548,15 @@ export function App() {
           </div>
 
           <ThemeModal
+            platform={platform}
             open={themeOpen}
             prefs={prefs}
             onUpdatePrefs={setPrefs}
             onClose={() => setThemeOpen(false)}
+            updateStatus={updateStatus}
+            checkingUpdates={checkingUpdates}
+            onCheckForUpdates={() => void handleCheckForUpdates()}
+            onOpenReleasePage={handleOpenReleasePage}
           />
 
           <PolkitAuthModal

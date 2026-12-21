@@ -20,6 +20,10 @@ use storage_core::apps::{
 use storage_core::btrfs::parse_human_or_bytes;
 use storage_core::error::{Result, StorageError};
 use storage_core::model::{format_bytes_iec, CleanupTargetKind};
+use storage_core::update_check::{
+    check_for_updates, is_valid_release_url, open_url_in_browser_detached, UpdateCheckStatus,
+    GITHUB_RELEASES_LATEST_WEB_URL,
+};
 
 /// Direct multicall entrypoint when invoked as `foldblock-tui`.
 #[derive(Debug, Parser)]
@@ -70,6 +74,12 @@ enum StatusFormat {
     Waybar,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum UpdateFormat {
+    Human,
+    Json,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CompletionShell {
     Bash,
@@ -112,6 +122,18 @@ enum Commands {
     App {
         #[command(subcommand)]
         action: AppCmd,
+    },
+    /// Check for newer Foldblock releases on GitHub
+    Update {
+        /// Force a fresh lookup against GitHub Releases (bypassing the 24h cache)
+        #[arg(long)]
+        check: bool,
+        /// Open the GitHub Release page in the default browser
+        #[arg(long)]
+        open: bool,
+        /// Output format (`human` or `json`)
+        #[arg(long, value_enum, default_value_t = UpdateFormat::Human)]
+        format: UpdateFormat,
     },
     /// Stream real-time events from storaged-user as NDJSON
     Watch,
@@ -425,7 +447,9 @@ fn invoked_bin_name() -> Option<String> {
 #[tokio::main]
 async fn main() {
     if matches!(
-        invoked_bin_name().as_deref(),
+        invoked_bin_name()
+            .as_deref()
+            .map(|n| n.strip_suffix(".exe").unwrap_or(n)),
         Some("foldblock-tui" | "storagectl-tui")
     ) {
         let tui_cli = TuiCli::parse();
@@ -681,12 +705,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                         }
                         out
                     }
-                    _ => vec![
-                        CleanupTargetKind::Pacman,
-                        CleanupTargetKind::Aur,
-                        CleanupTargetKind::Journal,
-                        CleanupTargetKind::Shaders,
-                    ],
+                    _ => storage_core::cleanup::default_cleanup_targets(),
                 };
                 let plan = client::scan_cleanup(no_daemon, parsed_targets, keep).await?;
                 if json {
@@ -958,6 +977,66 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 tui::run_tui_apps(no_daemon).await?;
             }
         },
+        Commands::Update {
+            check,
+            open,
+            format,
+        } => {
+            let res = tokio::task::spawn_blocking(move || check_for_updates(check))
+                .await
+                .map_err(|e| StorageError::Io(io::Error::other(e.to_string())))?;
+
+            if open {
+                let target_url = res
+                    .release_url
+                    .as_deref()
+                    .filter(|u| is_valid_release_url(u))
+                    .unwrap_or(GITHUB_RELEASES_LATEST_WEB_URL);
+                if let Err(err) = open_url_in_browser_detached(target_url) {
+                    if !(json || format == UpdateFormat::Json) {
+                        eprintln!("warning: {err}");
+                    }
+                }
+            }
+
+            if json || format == UpdateFormat::Json {
+                format::print_json(&res);
+            } else {
+                println!("Current version: v{}", res.current_version);
+                match res.latest_version.as_deref() {
+                    Some(ver) => println!("Latest version:  v{ver}"),
+                    None => println!("Latest version:  unavailable"),
+                }
+                if let Some(url) = res.release_url.as_deref() {
+                    println!("Release URL:     {url}");
+                }
+                match res.source {
+                    UpdateCheckStatus::UpdateAvailable => {
+                        println!("Status:          Update available (run `storagectl update --open` to view)");
+                    }
+                    UpdateCheckStatus::Cached if res.update_available => {
+                        println!("Status:          Update available (cached 24h; pass `--check` to refresh)");
+                    }
+                    UpdateCheckStatus::UpToDate | UpdateCheckStatus::Cached => {
+                        println!("Status:          Up to date");
+                    }
+                    UpdateCheckStatus::Disabled => {
+                        println!(
+                            "Status:          {}",
+                            res.message
+                                .as_deref()
+                                .unwrap_or("Update checks disabled via FOLDBLOCK_NO_UPDATE_CHECK")
+                        );
+                    }
+                    UpdateCheckStatus::Offline => {
+                        println!(
+                            "Status:          Offline / unreachable ({})",
+                            res.message.as_deref().unwrap_or("check network")
+                        );
+                    }
+                }
+            }
+        }
         Commands::Watch => {
             client::watch_events().await?;
         }
@@ -966,6 +1045,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
             tui::run_tui(no_daemon).await?;
         }
         Commands::Gui => {
+            #[cfg(target_os = "windows")]
+            let candidates = ["foldblock.exe", "storage-gui.exe"];
+            #[cfg(not(target_os = "windows"))]
             let candidates = ["foldblock", "storage-gui"];
             let exe_dir = std::env::current_exe()
                 .ok()

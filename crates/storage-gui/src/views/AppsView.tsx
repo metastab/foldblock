@@ -14,14 +14,26 @@ import { MorphingLoader } from "../components/m3/MorphingLoader";
 import { PillSegmentedControl } from "../components/m3/PillSegmentedControl";
 import { SquircleButton } from "../components/m3/SquircleButton";
 
-type AppScope = "gui" | "explicit" | "all" | "aur" | "local";
+type AppScope = "gui" | "explicit" | "all" | "aur" | "local" | "system";
 
-const SOURCE_LABELS: Record<InstalledApp["source"], string> = {
-  pacman_repo: "Pacman",
-  aur_foreign: "AUR",
-  flatpak: "Flatpak",
-  local_desktop: "Local",
-};
+function sourceBadgeLabel(
+  source: InstalledApp["source"],
+  platform: "linux" | "windows",
+): string {
+  if (platform === "windows") {
+    return source === "local_desktop" ? "User" : "System";
+  }
+  switch (source) {
+    case "pacman_repo":
+      return "Pacman";
+    case "aur_foreign":
+      return "AUR";
+    case "flatpak":
+      return "Flatpak";
+    case "local_desktop":
+      return "Local";
+  }
+}
 
 interface PendingAppAction {
   action: "clean_cache" | "clean_storage" | "uninstall";
@@ -33,6 +45,7 @@ interface PendingAppAction {
 }
 
 interface AppsViewProps {
+  platform?: "linux" | "windows";
   refreshTick: number;
   searchQuery: string;
   drawerOpen: boolean;
@@ -42,6 +55,7 @@ interface AppsViewProps {
 }
 
 export function AppsView({
+  platform = "linux",
   refreshTick,
   searchQuery,
   drawerOpen,
@@ -135,13 +149,21 @@ export function AppsView({
             size="sm"
             value={scope}
             onChange={(next) => setScope(next)}
-            options={[
-              { value: "gui", label: "GUI Apps" },
-              { value: "explicit", label: "Explicit" },
-              { value: "all", label: "All" },
-              { value: "aur", label: "AUR" },
-              { value: "local", label: "Local" },
-            ]}
+            options={
+              platform === "windows"
+                ? [
+                    { value: "gui", label: "All Apps" },
+                    { value: "system", label: "System" },
+                    { value: "local", label: "User" },
+                  ]
+                : [
+                    { value: "gui", label: "GUI Apps" },
+                    { value: "explicit", label: "Explicit" },
+                    { value: "all", label: "All" },
+                    { value: "aur", label: "AUR" },
+                    { value: "local", label: "Local" },
+                  ]
+            }
           />
 
           <div className="flex items-center gap-2 text-xs tabular-nums">
@@ -171,7 +193,9 @@ export function AppsView({
           <div className="flex-1 flex flex-col items-center justify-center gap-3">
             <MorphingLoader size={56} label="Scanning installed applications" />
             <p className="text-sm" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-              Mapping packages, XDG storage, Flatpak data, and local entries...
+              {platform === "windows"
+                ? "Reading Windows Uninstall registry keys and AppData storage..."
+                : "Mapping packages, XDG storage, Flatpak data, and local entries..."}
             </p>
           </div>
         ) : filteredApps.length === 0 ? (
@@ -224,7 +248,7 @@ export function AppsView({
                             color: "var(--md-sys-color-on-surface-variant)",
                           }}
                         >
-                          {SOURCE_LABELS[app.source]}
+                          {sourceBadgeLabel(app.source, platform)}
                         </span>
                         {app.is_protected && (
                           <span
@@ -420,10 +444,12 @@ export function AppsView({
                     app: selectedApp,
                     title: `Uninstall ${selectedApp.name} Completely?`,
                     description:
-                      selectedApp.source === "pacman_repo" ||
-                      selectedApp.source === "aur_foreign"
-                        ? "Removes the system package via Polkit (pacman -Rns) and cleans all user cache, config, data, and desktop files."
-                        : "Removes the application and cleans associated user cache and data paths.",
+                      platform === "windows"
+                        ? "Runs the application's Windows uninstaller and cleans leftover AppData cache and user storage."
+                        : selectedApp.source === "pacman_repo" ||
+                            selectedApp.source === "aur_foreign"
+                          ? "Removes the system package via Polkit (pacman -Rns) and cleans all user cache, config, data, and desktop files."
+                          : "Removes the application and cleans associated user cache and data paths.",
                     paths: [
                       ...(selectedApp.package_name
                         ? [`Package: ${selectedApp.package_name}`]

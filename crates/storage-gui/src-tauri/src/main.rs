@@ -2,12 +2,14 @@
 
 mod commands;
 mod desktop;
+#[cfg(target_os = "linux")]
 mod polkit_agent;
 
 use commands::GuiState;
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .manage(GuiState::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_overview,
@@ -36,6 +38,10 @@ fn main() {
             commands::read_system_theme_seed,
             commands::read_system_theme_info,
             commands::submit_polkit_auth,
+            commands::get_platform,
+            commands::get_cached_update_status,
+            commands::check_for_updates,
+            commands::open_release_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Foldblock");

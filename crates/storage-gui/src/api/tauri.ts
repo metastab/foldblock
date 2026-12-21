@@ -17,6 +17,7 @@ import type {
   SmartHealth,
   SysfsDeviceInfo,
   ThemeSeedInfo,
+  UpdateCheckResult,
 } from "./types";
 
 export const api = {
@@ -67,6 +68,10 @@ export const api = {
   listApps: (scope: string) => invoke<InstalledApp[]>("list_apps", { scope }),
   appAction: (action: "clean_cache" | "clean_storage" | "uninstall", pkg: string) =>
     invoke<string>("app_action", { action, pkg }),
+  getPlatform: () => invoke<"linux" | "windows">("get_platform"),
+  getCachedUpdateStatus: () => invoke<UpdateCheckResult>("get_cached_update_status"),
+  checkForUpdates: (force: boolean) => invoke<UpdateCheckResult>("check_for_updates", { force }),
+  openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
   readSystemThemeSeed: () => invoke<string | null>("read_system_theme_seed"),
   readSystemThemeInfo: () => invoke<ThemeSeedInfo | null>("read_system_theme_info"),
   submitPolkitAuth: (requestId: number, password: string | null) =>

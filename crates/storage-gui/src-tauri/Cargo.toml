@@ -13,11 +13,21 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 storage-core.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
 tokio.workspace = true
 trash.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 zbus.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Registry",
+  "Win32_UI_Shell",
+] }

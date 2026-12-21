@@ -1,7 +1,7 @@
 # Maintainer: Foldblock contributors
 pkgbase=foldblock
 pkgname=('foldblock-cli' 'foldblock')
-pkgver=0.1.2
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Privilege-separated storage analyzer, CLI/TUI, and Material 3 GUI for Arch/CachyOS and Hyprland"
 arch=('x86_64' 'aarch64')

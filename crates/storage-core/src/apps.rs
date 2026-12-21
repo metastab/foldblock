@@ -1,5 +1,7 @@
+#[cfg(target_os = "linux")]
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,7 @@ const PROTECTED_SYSTEM_PACKAGES: &[&str] = &[
     "wayland",
 ];
 
+#[cfg(target_os = "linux")]
 const CURATED_APP_ALIASES: &[(&str, &[&str])] = &[
     ("firefox", &["mozilla", "firefox"]),
     ("firefox-developer-edition", &["mozilla", "firefox"]),
@@ -254,6 +257,7 @@ pub struct AppDiscoveryEnv {
 }
 
 impl AppDiscoveryEnv {
+    #[cfg(target_os = "linux")]
     pub fn from_process_env() -> Self {
         let home_dir = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -284,6 +288,32 @@ impl AppDiscoveryEnv {
             xdg_data_home,
             xdg_state_home,
             query_flatpak: true,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn from_process_env() -> Self {
+        let home_dir = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let local_appdata = std::env::var_os("LOCALAPPDATA")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir.join("AppData").join("Local"));
+        let roaming_appdata = std::env::var_os("APPDATA")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir.join("AppData").join("Roaming"));
+        Self {
+            pacman_local_dir: PathBuf::new(),
+            system_apps_dir: PathBuf::new(),
+            home_dir,
+            xdg_cache_home: local_appdata.clone(),
+            xdg_config_home: roaming_appdata,
+            xdg_data_home: local_appdata.clone(),
+            xdg_state_home: local_appdata,
+            query_flatpak: false,
         }
     }
 }
@@ -480,6 +510,7 @@ pub fn parse_desktop_entry(content: &str) -> Option<DesktopEntryMeta> {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn index_top_subdirs(dir: &Path) -> BTreeMap<String, (PathBuf, u64)> {
     let mut out = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -503,6 +534,7 @@ fn index_top_subdirs(dir: &Path) -> BTreeMap<String, (PathBuf, u64)> {
     out
 }
 
+#[cfg(target_os = "linux")]
 fn extract_exec_basename(exec: &str) -> Option<String> {
     let first = exec
         .split_whitespace()
@@ -514,6 +546,7 @@ fn extract_exec_basename(exec: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+#[cfg(target_os = "linux")]
 fn extract_exec_file_path(exec: &str) -> Option<PathBuf> {
     let trimmed = exec.trim();
     let candidate = if let Some(rest) = trimmed.strip_prefix('"') {
@@ -533,6 +566,7 @@ fn extract_exec_file_path(exec: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn build_candidate_slugs(
     pkg_name: Option<&str>,
     display_name: &str,
@@ -594,6 +628,7 @@ fn build_candidate_slugs(
     slugs
 }
 
+#[cfg(target_os = "linux")]
 struct XdgIndex {
     cache: BTreeMap<String, (PathBuf, u64)>,
     config: BTreeMap<String, (PathBuf, u64)>,
@@ -606,6 +641,7 @@ struct XdgIndex {
     yay_clones: BTreeMap<String, (PathBuf, u64)>,
 }
 
+#[cfg(target_os = "linux")]
 impl XdgIndex {
     fn scan(env: &AppDiscoveryEnv) -> Self {
         let mozilla_dir = env.home_dir.join(".mozilla");
@@ -727,7 +763,18 @@ impl XdgIndex {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn discover_installed_apps(env: &AppDiscoveryEnv) -> Result<Vec<InstalledApp>> {
+    discover_installed_apps_linux(env)
+}
+
+#[cfg(target_os = "windows")]
+pub fn discover_installed_apps(_env: &AppDiscoveryEnv) -> Result<Vec<InstalledApp>> {
+    crate::windows::discover_windows_installed_apps()
+}
+
+#[cfg(target_os = "linux")]
+fn discover_installed_apps_linux(env: &AppDiscoveryEnv) -> Result<Vec<InstalledApp>> {
     let mut apps = Vec::new();
     let xdg_index = XdgIndex::scan(env);
 
@@ -1054,7 +1101,12 @@ pub fn clear_app_paths_checked(
         }
 
         if let Some(fname) = canon_target.file_name().and_then(|n| n.to_str()) {
-            if NEVER_DELETE_SUBDIRS.contains(&fname) {
+            let blocked_win = cfg!(target_os = "windows")
+                && matches!(
+                    fname.to_ascii_lowercase().as_str(),
+                    "local" | "roaming" | "locallow" | "microsoft" | "windows"
+                );
+            if NEVER_DELETE_SUBDIRS.contains(&fname) || blocked_win {
                 return Err(StorageError::GuardrailBlocked(format!(
                     "refusing to delete protected user directory `{}`",
                     canon_target.display()
@@ -1135,6 +1187,7 @@ StartupWMClass=firefox
         assert!(!desktop.hidden_or_nodisplay);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn discovers_apps_and_cleans_cache_safely() {
         let tmp = tempfile::tempdir().unwrap();

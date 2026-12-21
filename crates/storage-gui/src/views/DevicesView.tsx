@@ -59,6 +59,7 @@ function flattenDevices(
 }
 
 interface DevicesViewProps {
+  platform?: "linux" | "windows";
   refreshTick: number;
   searchQuery: string;
   drawerOpen: boolean;
@@ -69,6 +70,7 @@ interface DevicesViewProps {
 }
 
 export function DevicesView({
+  platform = "linux",
   refreshTick,
   searchQuery,
   drawerOpen,
@@ -299,52 +301,53 @@ export function DevicesView({
             </div>
 
             <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-              {mounted ? (
-                hasProtectedMount(dev) ? (
+              {platform !== "windows" &&
+                (mounted ? (
+                  hasProtectedMount(dev) ? (
+                    <SquircleButton
+                      variant="outlined"
+                      size="sm"
+                      icon={<Lock size={12} />}
+                      disabled
+                      title="Active system mount — unmount protected"
+                    >
+                      Protected
+                    </SquircleButton>
+                  ) : (
+                    <SquircleButton
+                      variant="outlined"
+                      size="sm"
+                      disabled={actionBusy}
+                      onClick={() => runDeviceAction("unmount", dev)}
+                    >
+                      Unmount
+                    </SquircleButton>
+                  )
+                ) : isLuks && dev.children.length === 0 ? (
                   <SquircleButton
-                    variant="outlined"
+                    variant="tonal"
                     size="sm"
-                    icon={<Lock size={12} />}
-                    disabled
-                    title="Active system mount — unmount protected"
+                    icon={<Unlock size={13} />}
+                    disabled={actionBusy}
+                    onClick={() => {
+                      setLuksPromptTarget(dev);
+                      setPassphrase("");
+                    }}
                   >
-                    Protected
+                    Unlock
                   </SquircleButton>
-                ) : (
+                ) : dev.fstype && !isLuks && dev.fstype !== "swap" ? (
                   <SquircleButton
-                    variant="outlined"
+                    variant="tonal"
                     size="sm"
                     disabled={actionBusy}
-                    onClick={() => runDeviceAction("unmount", dev)}
+                    onClick={() => runDeviceAction("mount", dev)}
                   >
-                    Unmount
+                    Mount
                   </SquircleButton>
-                )
-              ) : isLuks && dev.children.length === 0 ? (
-                <SquircleButton
-                  variant="tonal"
-                  size="sm"
-                  icon={<Unlock size={13} />}
-                  disabled={actionBusy}
-                  onClick={() => {
-                    setLuksPromptTarget(dev);
-                    setPassphrase("");
-                  }}
-                >
-                  Unlock
-                </SquircleButton>
-              ) : dev.fstype && !isLuks && dev.fstype !== "swap" ? (
-                <SquircleButton
-                  variant="tonal"
-                  size="sm"
-                  disabled={actionBusy}
-                  onClick={() => runDeviceAction("mount", dev)}
-                >
-                  Mount
-                </SquircleButton>
-              ) : null}
+                ) : null)}
 
-              {isCryptMapper && !mounted && (
+              {platform !== "windows" && isCryptMapper && !mounted && (
                 <SquircleButton
                   variant="outlined"
                   size="sm"
@@ -381,7 +384,9 @@ export function DevicesView({
       <div className="flex-1 flex flex-col items-center justify-center gap-3">
         <MorphingLoader size={56} label="Scanning block devices" />
         <p className="text-sm" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-          Reading kernel block tree and UDisks2 state...
+          {platform === "windows"
+            ? "Reading Windows CIM storage topology..."
+            : "Reading kernel block tree and UDisks2 state..."}
         </p>
       </div>
     );
@@ -396,7 +401,9 @@ export function DevicesView({
               Physical Drives & Partitions
             </h2>
             <p className="text-xs" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-              Sysfs hardware telemetry, UDisks2 mount/LUKS actions, and Polkit SMART health
+              {platform === "windows"
+                ? "Windows CIM drive topology, storage reliability counters (SMART), and safe eject"
+                : "Sysfs hardware telemetry, UDisks2 mount/LUKS actions, and Polkit SMART health"}
             </p>
           </div>
         </div>

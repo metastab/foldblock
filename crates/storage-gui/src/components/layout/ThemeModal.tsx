@@ -1,7 +1,8 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { RefreshCw, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, RefreshCw, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/tauri";
+import type { UpdateCheckResult } from "../../api/types";
 import {
   THEME_MOOD_PRESETS,
   normalizeHex,
@@ -11,10 +12,15 @@ import {
 } from "../../theme/m3Theme";
 
 interface ThemeModalProps {
+  platform?: "linux" | "windows";
   open: boolean;
   prefs: ThemePreferences;
   onUpdatePrefs: (next: ThemePreferences) => void;
   onClose: () => void;
+  updateStatus?: UpdateCheckResult | null;
+  checkingUpdates?: boolean;
+  onCheckForUpdates?: () => void;
+  onOpenReleasePage?: (url: string) => void;
 }
 
 type MotionMode = "auto" | "reduced" | "full";
@@ -39,16 +45,33 @@ function prefFromMotionMode(mode: MotionMode): boolean | null {
 }
 
 export function ThemeModal({
+  platform = "linux",
   open,
   prefs,
   onUpdatePrefs,
   onClose,
+  updateStatus,
+  checkingUpdates = false,
+  onCheckForUpdates,
+  onOpenReleasePage,
 }: ThemeModalProps) {
   const reducedMotion = useEffectiveReducedMotion();
   const [hexInput, setHexInput] = useState(prefs.seedHex);
-  const [sourceName, setSourceName] = useState("pywal/matugen");
+  const [sourceName, setSourceName] = useState(
+    platform === "windows" ? "Windows Accent" : "pywal/matugen",
+  );
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSourceName((cur) =>
+      cur === "pywal/matugen" || cur === "Windows Accent"
+        ? platform === "windows"
+          ? "Windows Accent"
+          : "pywal/matugen"
+        : cur,
+    );
+  }, [platform]);
 
   const smoothTransition = reducedMotion
     ? { duration: 0.01 }
@@ -109,7 +132,11 @@ export function ThemeModal({
           presetId: "wallpaper",
         });
       } else {
-        setSyncError("No pywal, matugen, or caelestia scheme file found.");
+        setSyncError(
+          platform === "windows"
+            ? "Windows accent color not found in HKCU DWM registry."
+            : "No pywal, matugen, or caelestia scheme file found.",
+        );
       }
     } catch (err) {
       setSyncError(String(err));
@@ -213,7 +240,7 @@ export function ThemeModal({
                 {[
                   {
                     id: "dynamic" as ThemeMode,
-                    label: "Wallpaper Sync",
+                    label: platform === "windows" ? "System Accent" : "Wallpaper Sync",
                     icon: <Sparkles size={13} />,
                   },
                   { id: "custom" as ThemeMode, label: "Custom", icon: null },
@@ -466,6 +493,65 @@ export function ThemeModal({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Version & Updates Footer */}
+            <div
+              className="mt-3.5 pt-3.5 flex items-center justify-between gap-3"
+              style={{ borderTop: "1px solid var(--md-sys-color-outline-variant)" }}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-medium">
+                  Foldblock {updateStatus ? `v${updateStatus.current_version}` : ""}
+                </div>
+                <div
+                  className="text-[11px] truncate"
+                  style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                >
+                  {checkingUpdates
+                    ? "Checking GitHub Releases..."
+                    : !updateStatus || updateStatus.checked_at_unix === 0
+                      ? "Release check ready"
+                      : updateStatus.source === "disabled"
+                        ? "Disabled via FOLDBLOCK_NO_UPDATE_CHECK"
+                        : updateStatus.source === "offline"
+                          ? "Offline or GitHub unreachable"
+                          : updateStatus.update_available && updateStatus.latest_version
+                            ? `v${updateStatus.latest_version} available`
+                            : "Up to date"}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {updateStatus?.update_available && updateStatus.release_url && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenReleasePage?.(updateStatus.release_url!)}
+                    className="h-8 px-3 rounded-full inline-flex items-center gap-1 text-xs font-medium cursor-pointer transition-colors hover:brightness-110"
+                    style={{
+                      backgroundColor: "var(--md-sys-color-primary-container)",
+                      color: "var(--md-sys-color-on-primary-container)",
+                    }}
+                  >
+                    <span>Release</span>
+                    <ArrowUpRight size={12} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onCheckForUpdates?.()}
+                  disabled={checkingUpdates || updateStatus?.source === "disabled"}
+                  className="h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors hover:bg-[var(--md-sys-color-surface-container-high)] disabled:opacity-55"
+                  style={{
+                    backgroundColor: "var(--md-sys-color-surface-container)",
+                    color: "var(--md-sys-color-on-surface)",
+                    border: "1px solid var(--md-sys-color-outline-variant)",
+                  }}
+                >
+                  <RefreshCw size={12} className={checkingUpdates ? "animate-spin" : ""} />
+                  <span>Check for updates</span>
+                </button>
               </div>
             </div>
           </motion.div>
