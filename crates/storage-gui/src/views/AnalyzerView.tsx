@@ -910,10 +910,62 @@ export function AnalyzerView({
     onOpenDrawer();
   };
 
+  const uacPromptModal = pendingUacPath && (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: "rgba(0, 0, 0, 0.56)" }}
+      onClick={() => void handleUacContinueStandard()}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-[28px] p-6 space-y-4 shadow-2xl"
+        style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
+      >
+        <h3 className="text-lg font-semibold tracking-tight">
+          Fast NTFS Scan Available
+        </h3>
+        <p
+          className="text-sm leading-relaxed"
+          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+        >
+          Run as Administrator for NTFS MFT fast scan (~5–10s), or continue with standard scan.
+        </p>
+        <label
+          className="flex items-center gap-2 text-xs cursor-pointer select-none"
+          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+        >
+          <input
+            type="checkbox"
+            checked={dontAskUacAgain}
+            onChange={(e) => setDontAskUacAgain(e.target.checked)}
+          />
+          Don&apos;t ask again
+        </label>
+        <div className="flex items-center justify-end gap-2.5 pt-1">
+          <SquircleButton
+            variant="tonal"
+            size="sm"
+            onClick={() => void handleUacContinueStandard()}
+          >
+            Continue Standard Scan
+          </SquircleButton>
+          <SquircleButton
+            variant="filled"
+            size="sm"
+            onClick={() => void handleUacRunElevated()}
+          >
+            Run as Administrator
+          </SquircleButton>
+        </div>
+      </div>
+    </div>
+  );
+
   if (scanning) {
     const pct = progress?.percent ?? null;
     const determinate = pct !== null;
     return (
+      <>
       <div className="flex-1 flex flex-col items-center justify-center p-8">
         <div
           className="w-full max-w-md rounded-[28px] p-8 flex flex-col items-center text-center gap-4"
@@ -991,12 +1043,15 @@ export function AnalyzerView({
           </SquircleButton>
         </div>
       </div>
+      {uacPromptModal}
+      </>
     );
   }
 
   // Mount Picker screen
   if (!report || !currentDirNode) {
     return (
+      <>
       <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-6 pb-4">
         <section
           className="rounded-[28px] p-6 space-y-4"
@@ -1093,6 +1148,8 @@ export function AnalyzerView({
           </div>
         </section>
       </div>
+      {uacPromptModal}
+    </>
     );
   }
 
@@ -2018,56 +2075,7 @@ export function AnalyzerView({
         onConfirm={() => void handleDeleteConfirmed()}
       />
 
-      {pendingUacPath && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.56)" }}
-          onClick={() => void handleUacContinueStandard()}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-[28px] p-6 space-y-4 shadow-2xl"
-            style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
-          >
-            <h3 className="text-lg font-semibold tracking-tight">
-              Fast NTFS Scan Available
-            </h3>
-            <p
-              className="text-sm leading-relaxed"
-              style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-            >
-              Run as Administrator for NTFS MFT fast scan (~5–10s), or continue with standard scan.
-            </p>
-            <label
-              className="flex items-center gap-2 text-xs cursor-pointer select-none"
-              style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-            >
-              <input
-                type="checkbox"
-                checked={dontAskUacAgain}
-                onChange={(e) => setDontAskUacAgain(e.target.checked)}
-              />
-              Don&apos;t ask again
-            </label>
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <SquircleButton
-                variant="tonal"
-                size="sm"
-                onClick={() => void handleUacContinueStandard()}
-              >
-                Continue Standard Scan
-              </SquircleButton>
-              <SquircleButton
-                variant="filled"
-                size="sm"
-                onClick={() => void handleUacRunElevated()}
-              >
-                Run as Administrator
-              </SquircleButton>
-            </div>
-          </div>
-        </div>
-      )}
+      {uacPromptModal}
     </div>
   );
 }
