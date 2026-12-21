@@ -142,7 +142,7 @@ jobs:
           if-no-files-found: error
 
   build-arch-pkg:
-    name: Build Arch Split Packages (foldblock-cli + foldblock)
+    name: Build Arch Packages (foldblock + foldblock-cli)
     needs: verify
     runs-on: ubuntu-latest
     container:
@@ -166,13 +166,14 @@ jobs:
           useradd -m -s /bin/bash builder
           echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
 
-      - name: Build split Arch packages via makepkg
+      - name: Build Arch packages via makepkg
         run: |
           WORK_COPY=/home/builder/foldblock-build
           cp -a "${GITHUB_WORKSPACE}" "${WORK_COPY}"
           chown -R builder:builder "${WORK_COPY}"
           su - builder -c "cd '${WORK_COPY}/packaging' && makepkg -s --noconfirm"
           mkdir -p dist
+          rm -f "${WORK_COPY}"/packaging/*-debug-*.pkg.tar.zst
           cp -v "${WORK_COPY}"/packaging/*.pkg.tar.zst dist/
           (
             cd dist
@@ -181,7 +182,7 @@ jobs:
             done
           )
 
-      - name: Upload Arch split packages
+      - name: Upload Arch packages
         uses: actions/upload-artifact@v7
         with:
           name: foldblock-arch-pkgs
@@ -226,12 +227,12 @@ jobs:
 
             Choose the distribution track that fits your workflow:
 
-            ### 1. CLI / TUI (Lightweight — Zero GUI / WebKitGTK Dependencies)
-            - **Arch / CachyOS split package:** `foldblock-cli-*.pkg.tar.zst` (`pacman -U`, includes `foldblock-cli`, `foldblock-tui`, `storaged-user`, `storaged-helper`, systemd, D-Bus, and Polkit files)
-            - **Portable Linux tarball (`glibc >= 2.35`):** `foldblock-cli-*-linux-x86_64.tar.gz`
-
-            ### 2. Desktop GUI (Material 3 Expressive)
-            - **Arch / CachyOS split package:** `foldblock-*.pkg.tar.zst` (depends on `foldblock-cli`, adds `/usr/bin/foldblock`, desktop entry, and icons)
+            ### 1. Desktop GUI + CLI / TUI (All-in-One)
+            - **Arch / CachyOS standalone package:** `foldblock-*.pkg.tar.zst` (`pacman -U` single-file install — includes `foldblock`, `foldblock-cli`, `foldblock-tui`, `storaged-user`, `storaged-helper`, systemd, D-Bus, Polkit, and desktop icons)
             - **Portable Linux AppImage:** `Foldblock-*-x86_64.AppImage` (cross-distro standalone desktop app with native Wayland/Hyprland `AppRun` and automatic `pkexec` / unprivileged fallbacks)
+
+            ### 2. CLI / TUI Only (Lightweight — Zero GUI / WebKitGTK Dependencies)
+            - **Arch / CachyOS headless package:** `foldblock-cli-*.pkg.tar.zst` (`pacman -U`, standalone CLI/TUI + daemons for headless hosts)
+            - **Portable Linux tarball (`glibc >= 2.35`):** `foldblock-cli-*-linux-x86_64.tar.gz`
 
             Verify downloads with `sha256sum -c SHA256SUMS`.

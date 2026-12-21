@@ -52,14 +52,14 @@
 
 Head to the **[Latest Release](https://github.com/metastab/foldblock/releases/latest)** page and pick the option that matches your system:
 
-| What you want | File(s) to download | Best for |
+| What you want | File to download | Best for |
 |---|---|---|
-| **Desktop App (Arch / CachyOS)** | **Both** `foldblock-<ver>-x86_64.pkg.tar.zst` **and** `foldblock-cli-<ver>-x86_64.pkg.tar.zst` | Native Arch package install (`pacman -U`) |
+| **Desktop App (Arch / CachyOS)** | `foldblock-<ver>-x86_64.pkg.tar.zst` | Single-file Arch install (GUI + CLI + TUI + daemons) |
 | **Desktop App (Any Linux Distro)** | `Foldblock-<ver>-x86_64.AppImage` | Quickest way to try without installing |
 | **Terminal Only (Arch / CachyOS)** | `foldblock-cli-<ver>-x86_64.pkg.tar.zst` | Lightweight CLI & TUI with no GUI dependencies |
 | **Terminal Only (Any Linux Distro)** | `foldblock-cli-<ver>-linux-x86_64.tar.gz` | Portable CLI & TUI bundle (`glibc >= 2.35`) |
 
-> **Note:** You can ignore `foldblock-debug-*.pkg.tar.zst` unless you are capturing debug symbols for a bug report. You can verify any download with `sha256sum -c SHA256SUMS`.
+> **Tip:** You can verify any download with `sha256sum -c SHA256SUMS`.
 
 ---
 
@@ -78,11 +78,13 @@ That's it — no installation or extra setup required.
 
 ### Option 2: Arch Linux / CachyOS (Recommended)
 
-Download **both** `.pkg.tar.zst` files (`foldblock` depends on `foldblock-cli`), then install them together:
+Download `foldblock-<ver>-x86_64.pkg.tar.zst` (standalone — includes the GUI, CLI, TUI, and daemons) and install it with one command:
 
 ```bash
-sudo pacman -U foldblock-cli-[0-9]*.pkg.tar.zst foldblock-[0-9]*.pkg.tar.zst
+sudo pacman -U foldblock-[0-9]*.pkg.tar.zst
 ```
+
+*(If upgrading from `v0.1.1` or earlier where `foldblock-cli` was installed separately, confirm replacing `foldblock-cli` when `pacman` prompts.)*
 
 Run once after installing to reload D-Bus and start background telemetry:
 
