@@ -146,9 +146,17 @@ fn is_path_equal_or_under(path: &str, ancestor: &str) -> bool {
         && path.as_bytes()[ancestor.len()] == b'\\'
 }
 
+/// Canonicalizes a path when it exists (expanding Windows 8.3 short names like `RUNNER~1`
+/// to `runneradmin`), otherwise falls back to stripping the verbatim prefix.
+fn canonical_or_clean(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .map(|p| strip_windows_verbatim_prefix(&p))
+        .unwrap_or_else(|_| strip_windows_verbatim_prefix(path))
+}
+
 fn is_strictly_under(path: &Path, root: &Path) -> bool {
-    let p = norm_key(path);
-    let r = norm_key(root);
+    let p = norm_key(&canonical_or_clean(path));
+    let r = norm_key(&canonical_or_clean(root));
     !r.is_empty() && p.len() > r.len() && p.starts_with(&r) && p.as_bytes()[r.len()] == b'\\'
 }
 
@@ -547,7 +555,9 @@ pub fn scan_windows_cleanup_with_env(
     );
     if let Some(local) = &wenv.local_appdata {
         let local_temp = local.join("Temp");
-        if norm_key(&local_temp) != norm_key(&wenv.temp_dir) {
+        if norm_key(&canonical_or_clean(&local_temp))
+            != norm_key(&canonical_or_clean(&wenv.temp_dir))
+        {
             scanner.push_dir(
                 CleanupTargetKind::Temp,
                 &local_temp,
@@ -2048,8 +2058,12 @@ fn is_allowed_cleanup_dir(target: &Path, env: &CleanupScanEnv, wenv: &WindowsCle
             .map(|p| p.join(r"Steam\depotcache")),
         Some(env.xdg_cache_home.join("mesa_shader_cache")),
     ];
-    let tk = norm_key(&canon);
-    if exact_allowed.iter().flatten().any(|r| norm_key(r) == tk) {
+    let tk = norm_key(&canonical_or_clean(&canon));
+    if exact_allowed
+        .iter()
+        .flatten()
+        .any(|r| norm_key(&canonical_or_clean(r)) == tk)
+    {
         return true;
     }
     // Strictly inside LocalAppData, AppData, or known dot-dirs (never the root itself!)
