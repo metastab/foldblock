@@ -79,6 +79,7 @@ pub struct GuiState {
     pub cleanup_plans: Mutex<HashMap<String, ActionPlan>>,
     pub analyze_cache: Mutex<HashMap<String, ScanReport>>,
     pub active_scan: Mutex<Option<Arc<ScanProgressCounters>>>,
+    pub active_cleanup_scan: Mutex<Option<Arc<ScanProgressCounters>>>,
     #[cfg(target_os = "linux")]
     pub polkit_broker: Arc<PolkitAuthBroker>,
 }
@@ -2691,6 +2692,237 @@ pub async fn android_share_file(app: AppHandle, path: String) -> Result<(), Stri
     {
         let _ = (app, path);
         Err("android_share_file is only supported on Android.".to_string())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidAppCacheEntryDto {
+    pub package_name: String,
+    pub app_name: String,
+    pub cache_bytes: u64,
+    pub data_bytes: u64,
+    pub app_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidAppCachesDto {
+    pub apps: Vec<AndroidAppCacheEntryDto>,
+    pub has_usage_stats: bool,
+    pub stats_supported: bool,
+    pub total_apps: usize,
+}
+
+#[tauri::command]
+pub async fn android_scan_junk(app: AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let mut report =
+            tokio::task::spawn_blocking(storage_core::cleanup::android_junk::scan_android_junk)
+                .await
+                .map_err(|e| e.to_string())?;
+
+        // Best-effort PackageManager.getPackageArchiveInfo enrichment for APK installers.
+        let apk_paths: Vec<String> = report
+            .categories
+            .iter()
+            .find(|c| {
+                c.id == storage_core::cleanup::android_junk::AndroidJunkCategoryId::ObsoleteApks
+            })
+            .map(|c| {
+                c.items
+                    .iter()
+                    .filter(|i| i.name.to_ascii_lowercase().ends_with(".apk"))
+                    .take(100)
+                    .map(|i| i.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !apk_paths.is_empty() {
+            if let Ok(inspections) = crate::android_plugin::inspect_apks(&app, &apk_paths) {
+                let status_by_path: HashMap<String, String> = inspections
+                    .into_iter()
+                    .map(|item| (item.path, item.status))
+                    .collect();
+                if let Some(cat) = report.categories.iter_mut().find(|c| {
+                    c.id == storage_core::cleanup::android_junk::AndroidJunkCategoryId::ObsoleteApks
+                }) {
+                    for item in &mut cat.items {
+                        if let Some(status) = status_by_path.get(&item.path) {
+                            item.badge = match status.as_str() {
+                                "already_installed" => Some("Already installed".to_string()),
+                                "older_version" => Some("Older version".to_string()),
+                                "newer_version" => Some("Newer version".to_string()),
+                                _ => Some("Review".to_string()),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("android_scan_junk is only supported on Android.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_scan_duplicates(
+    state: State<'_, GuiState>,
+    min_size_bytes: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let counters = Arc::new(ScanProgressCounters::default());
+        {
+            let mut active = state.active_cleanup_scan.lock().await;
+            if let Some(prev) = active.replace(counters.clone()) {
+                prev.cancel();
+            }
+        }
+
+        let threshold = min_size_bytes
+            .unwrap_or(storage_core::cleanup::android_duplicates::DEFAULT_DUP_MIN_SIZE_BYTES);
+        let c_clone = counters.clone();
+        let report_res = tokio::task::spawn_blocking(move || {
+            storage_core::cleanup::android_duplicates::scan_android_duplicates(
+                threshold,
+                Some(&c_clone),
+            )
+        })
+        .await;
+
+        {
+            let mut active = state.active_cleanup_scan.lock().await;
+            if active
+                .as_ref()
+                .is_some_and(|existing| Arc::ptr_eq(existing, &counters))
+            {
+                *active = None;
+            }
+        }
+
+        let report = report_res.map_err(|e| e.to_string())?;
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (state, min_size_bytes);
+        Err("android_scan_duplicates is only supported on Android.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_cancel_cleanup_scan(state: State<'_, GuiState>) -> Result<bool, String> {
+    let active = state.active_cleanup_scan.lock().await;
+    if let Some(counters) = active.as_ref() {
+        counters.cancel();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn android_delete_paths(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let result = tokio::task::spawn_blocking(move || {
+            storage_core::cleanup::android_junk::delete_android_paths_batch(&paths)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if !result.deleted_media_paths.is_empty() {
+            let _ = crate::android_plugin::notify_media_deleted(&app, &result.deleted_media_paths);
+        }
+
+        serde_json::to_value(result).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, paths);
+        Err("android_delete_paths is only supported on Android.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_has_usage_stats_access(app: AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_plugin::has_usage_stats_access(&app)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn android_request_usage_stats_access(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_plugin::request_usage_stats_access(&app)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn android_get_top_app_caches(
+    app: AppHandle,
+    limit: i32,
+) -> Result<AndroidAppCachesDto, String> {
+    #[cfg(target_os = "android")]
+    {
+        let res = crate::android_plugin::get_top_app_caches(&app, limit)?;
+        Ok(AndroidAppCachesDto {
+            apps: res
+                .apps
+                .into_iter()
+                .map(|a| AndroidAppCacheEntryDto {
+                    package_name: a.package_name,
+                    app_name: a.app_name,
+                    cache_bytes: a.cache_bytes,
+                    data_bytes: a.data_bytes,
+                    app_bytes: a.app_bytes,
+                })
+                .collect(),
+            has_usage_stats: res.has_usage_stats,
+            stats_supported: res.stats_supported,
+            total_apps: res.total_apps,
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, limit);
+        Err("android_get_top_app_caches is only supported on Android.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_open_app_info(app: AppHandle, package_name: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_plugin::open_app_info(&app, &package_name)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, package_name);
+        Err("android_open_app_info is only supported on Android.".to_string())
     }
 }
 

@@ -94,6 +94,68 @@ pub fn open_file<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<(), Strin
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidApkInspectionItem {
+    pub path: String,
+    pub package_name: String,
+    pub version_code: i64,
+    pub installed_version_code: Option<i64>,
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectApksResponse {
+    #[serde(default)]
+    items: Vec<AndroidApkInspectionItem>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotifyMediaResponse {
+    #[serde(default)]
+    notified: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidAppCacheEntry {
+    pub package_name: String,
+    pub app_name: String,
+    pub cache_bytes: u64,
+    pub data_bytes: u64,
+    pub app_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidAppCachesResponse {
+    #[serde(default)]
+    pub apps: Vec<AndroidAppCacheEntry>,
+    pub has_usage_stats: bool,
+    pub stats_supported: bool,
+    pub total_apps: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PathsPayload<'a> {
+    paths: &'a [String],
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LimitPayload {
+    limit: i32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PackagePayload<'a> {
+    package_name: &'a str,
+}
+
 pub fn share_file<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<(), String> {
     let bridge = app
         .try_state::<AndroidBridge<R>>()
@@ -101,5 +163,83 @@ pub fn share_file<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<(), Stri
     bridge
         .0
         .run_mobile_plugin::<()>("shareFile", PathPayload { path })
+        .map_err(|e| e.to_string())
+}
+
+pub fn notify_media_deleted<R: Runtime>(
+    app: &AppHandle<R>,
+    paths: &[String],
+) -> Result<usize, String> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    let resp: NotifyMediaResponse = bridge
+        .0
+        .run_mobile_plugin("notifyMediaDeleted", PathsPayload { paths })
+        .map_err(|e| e.to_string())?;
+    Ok(resp.notified)
+}
+
+pub fn inspect_apks<R: Runtime>(
+    app: &AppHandle<R>,
+    paths: &[String],
+) -> Result<Vec<AndroidApkInspectionItem>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    let resp: InspectApksResponse = bridge
+        .0
+        .run_mobile_plugin("inspectApks", PathsPayload { paths })
+        .map_err(|e| e.to_string())?;
+    Ok(resp.items)
+}
+
+pub fn has_usage_stats_access<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    let resp: AllFilesResponse = bridge
+        .0
+        .run_mobile_plugin("hasUsageStatsAccess", ())
+        .map_err(|e| e.to_string())?;
+    Ok(resp.granted)
+}
+
+pub fn request_usage_stats_access<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    bridge
+        .0
+        .run_mobile_plugin::<()>("requestUsageStatsAccess", ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn get_top_app_caches<R: Runtime>(
+    app: &AppHandle<R>,
+    limit: i32,
+) -> Result<AndroidAppCachesResponse, String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    bridge
+        .0
+        .run_mobile_plugin::<AndroidAppCachesResponse>("getTopAppCaches", LimitPayload { limit })
+        .map_err(|e| e.to_string())
+}
+
+pub fn open_app_info<R: Runtime>(app: &AppHandle<R>, package_name: &str) -> Result<(), String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    bridge
+        .0
+        .run_mobile_plugin::<()>("openAppInfo", PackagePayload { package_name })
         .map_err(|e| e.to_string())
 }

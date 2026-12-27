@@ -194,7 +194,13 @@ export function AndroidAppShell({
         )}
 
         {activeTab === "cleanup" && (
-          <AndroidCleanupView onCountChange={setCleanupCount} onNotify={notify} />
+          <AndroidCleanupView
+            onCountChange={setCleanupCount}
+            onNotify={notify}
+            onRegisterBackHandler={(fn) => {
+              backHandlerRef.current = fn;
+            }}
+          />
         )}
 
         {activeTab === "settings" && (

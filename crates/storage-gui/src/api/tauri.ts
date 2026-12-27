@@ -20,6 +20,12 @@ import type {
   ThemeSeedInfo,
   UpdateCheckResult,
 } from "./types";
+import type {
+  AndroidAppCachesResponse,
+  AndroidDeleteResult,
+  AndroidDuplicateReport,
+  AndroidJunkReport,
+} from "../android/androidHelpers";
 
 export const api = {
   getOverview: () => invoke<OverviewSnapshot>("get_overview"),
@@ -95,6 +101,20 @@ export const api = {
     }>("android_get_storage_summary"),
   androidOpenFile: (path: string) => invoke<void>("android_open_file", { path }),
   androidShareFile: (path: string) => invoke<void>("android_share_file", { path }),
+  androidScanJunk: () => invoke<AndroidJunkReport>("android_scan_junk"),
+  androidScanDuplicates: (minSizeBytes?: number) =>
+    invoke<AndroidDuplicateReport>("android_scan_duplicates", {
+      minSizeBytes: minSizeBytes ?? null,
+    }),
+  androidCancelCleanupScan: () => invoke<boolean>("android_cancel_cleanup_scan"),
+  androidDeletePaths: (paths: string[]) =>
+    invoke<AndroidDeleteResult>("android_delete_paths", { paths }),
+  androidHasUsageStatsAccess: () => invoke<boolean>("android_has_usage_stats_access"),
+  androidRequestUsageStatsAccess: () => invoke<void>("android_request_usage_stats_access"),
+  androidGetTopAppCaches: (limit: number) =>
+    invoke<AndroidAppCachesResponse>("android_get_top_app_caches", { limit }),
+  androidOpenAppInfo: (packageName: string) =>
+    invoke<void>("android_open_app_info", { packageName }),
   getCachedUpdateStatus: () => invoke<UpdateCheckResult>("get_cached_update_status"),
   checkForUpdates: (force: boolean) => invoke<UpdateCheckResult>("check_for_updates", { force }),
   openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),

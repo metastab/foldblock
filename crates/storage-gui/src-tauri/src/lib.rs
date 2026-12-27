@@ -57,6 +57,14 @@ pub fn run() {
             commands::android_get_storage_summary,
             commands::android_open_file,
             commands::android_share_file,
+            commands::android_scan_junk,
+            commands::android_scan_duplicates,
+            commands::android_cancel_cleanup_scan,
+            commands::android_delete_paths,
+            commands::android_has_usage_stats_access,
+            commands::android_request_usage_stats_access,
+            commands::android_get_top_app_caches,
+            commands::android_open_app_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Foldblock");

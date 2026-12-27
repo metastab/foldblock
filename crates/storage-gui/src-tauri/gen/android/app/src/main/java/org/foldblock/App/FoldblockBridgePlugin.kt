@@ -1,13 +1,21 @@
 package org.foldblock.App
 
+import android.Manifest
 import android.app.Activity
+import android.app.AppOpsManager
+import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.os.StatFs
 import android.os.storage.StorageManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
@@ -26,6 +34,21 @@ import java.io.File
 @InvokeArg
 class PathArgs {
     lateinit var path: String
+}
+
+@InvokeArg
+class PathsArgs {
+    var paths: List<String> = emptyList()
+}
+
+@InvokeArg
+class LimitArgs {
+    var limit: Int = 10
+}
+
+@InvokeArg
+class PackageArgs {
+    lateinit var packageName: String
 }
 
 @TauriPlugin
@@ -250,6 +273,343 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve()
         } catch (ex: Exception) {
             invoke.reject("Unable to share file: ${ex.message}")
+        }
+    }
+
+    @Command
+    fun notifyMediaDeleted(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(PathsArgs::class.java)
+            val cleanPaths = args.paths
+                .map { it.trim() }
+                .filter { it.startsWith("/storage/") || it.startsWith("/sdcard/") }
+                .distinct()
+
+            if (cleanPaths.isEmpty()) {
+                invoke.resolve(JSObject().apply { put("notified", 0) })
+                return
+            }
+
+            val resolver = activity.applicationContext.contentResolver
+            val filesUri = MediaStore.Files.getContentUri("external")
+            for (path in cleanPaths) {
+                try {
+                    resolver.delete(
+                        filesUri,
+                        "${MediaStore.MediaColumns.DATA} = ?",
+                        arrayOf(path)
+                    )
+                } catch (_: Exception) {
+                    // Best-effort MediaStore row removal; MediaScannerConnection still runs below.
+                }
+            }
+
+            MediaScannerConnection.scanFile(
+                activity.applicationContext,
+                cleanPaths.toTypedArray(),
+                null,
+                null
+            )
+
+            invoke.resolve(JSObject().apply { put("notified", cleanPaths.size) })
+        } catch (ex: Exception) {
+            invoke.reject("MediaStore sync failed: ${ex.message}")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getPkgVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getInstalledPkgInfo(pm: PackageManager, packageName: String): PackageInfo? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                pm.getPackageInfo(packageName, 0)
+            }
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getArchivePkgInfo(pm: PackageManager, path: String): PackageInfo? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                pm.getPackageArchiveInfo(path, 0)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Command
+    fun inspectApks(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(PathsArgs::class.java)
+            val pm = activity.packageManager
+            val items = JSArray()
+
+            for (rawPath in args.paths) {
+                val file = File(rawPath)
+                if (!file.isFile) continue
+                val archive = getArchivePkgInfo(pm, rawPath) ?: continue
+                val pkgName = archive.packageName ?: continue
+                val apkVer = getPkgVersionCode(archive)
+                val installed = getInstalledPkgInfo(pm, pkgName)
+
+                val obj = JSObject().apply {
+                    put("path", rawPath)
+                    put("packageName", pkgName)
+                    put("versionCode", apkVer)
+                    if (installed != null) {
+                        val instVer = getPkgVersionCode(installed)
+                        put("installedVersionCode", instVer)
+                        val status = when {
+                            apkVer == instVer -> "already_installed"
+                            apkVer < instVer -> "older_version"
+                            else -> "newer_version"
+                        }
+                        put("status", status)
+                    } else {
+                        put("installedVersionCode", null)
+                        put("status", "not_installed")
+                    }
+                }
+                items.put(obj)
+            }
+
+            invoke.resolve(JSObject().apply { put("items", items) })
+        } catch (ex: Exception) {
+            invoke.reject("APK inspection failed: ${ex.message}")
+        }
+    }
+
+    private fun checkUsageStatsGranted(): Boolean {
+        return try {
+            val appOps = activity.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+                ?: return false
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    activity.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    activity.packageName
+                )
+            }
+            if (mode == AppOpsManager.MODE_DEFAULT) {
+                activity.checkCallingOrSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) ==
+                    PackageManager.PERMISSION_GRANTED
+            } else {
+                mode == AppOpsManager.MODE_ALLOWED
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Command
+    fun hasUsageStatsAccess(invoke: Invoke) {
+        val ret = JSObject()
+        ret.put("granted", checkUsageStatsGranted())
+        invoke.resolve(ret)
+    }
+
+    @Command
+    fun requestUsageStatsAccess(invoke: Invoke) {
+        try {
+            val intent = Intent(
+                Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                Uri.parse("package:${activity.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+            invoke.resolve()
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(fallback)
+                invoke.resolve()
+            } catch (ex: Exception) {
+                invoke.reject("Could not open Usage Access settings: ${ex.message}")
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryLaunchableApps(pm: PackageManager): List<Pair<String, String>> {
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolves = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            pm.queryIntentActivities(mainIntent, 0)
+        }
+        val seen = linkedMapOf<String, String>()
+        for (ri in resolves) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg.isBlank() || seen.containsKey(pkg)) continue
+            val label = try {
+                ri.loadLabel(pm).toString().ifBlank { pkg }
+            } catch (_: Exception) {
+                pkg
+            }
+            seen[pkg] = label
+        }
+        return seen.entries.map { it.key to it.value }
+    }
+
+    private data class AppCacheEntry(
+        val packageName: String,
+        val appName: String,
+        val cacheBytes: Long,
+        val dataBytes: Long,
+        val appBytes: Long
+    )
+
+    @Command
+    fun getTopAppCaches(invoke: Invoke) {
+        try {
+            val args = try {
+                invoke.parseArgs(LimitArgs::class.java)
+            } catch (_: Exception) {
+                LimitArgs()
+            }
+            val limit = args.limit
+            val pm = activity.packageManager
+            val hasUsage = checkUsageStatsGranted()
+            val canQueryStats = hasUsage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            val statsManager = if (canQueryStats) {
+                activity.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+            } else {
+                null
+            }
+            val userHandle = Process.myUserHandle()
+            val launchables = queryLaunchableApps(pm)
+
+            val entries = mutableListOf<AppCacheEntry>()
+            var anyStatSucceeded = false
+
+            for ((pkg, label) in launchables) {
+                var cacheBytes = 0L
+                var dataBytes = 0L
+                var appBytes = 0L
+                if (statsManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try {
+                        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pm.getApplicationInfo(pkg, 0)
+                        }
+                        val stats = statsManager.queryStatsForPackage(
+                            appInfo.storageUuid,
+                            pkg,
+                            userHandle
+                        )
+                        cacheBytes = stats.cacheBytes.coerceAtLeast(0L)
+                        dataBytes = stats.dataBytes.coerceAtLeast(0L)
+                        appBytes = stats.appBytes.coerceAtLeast(0L)
+                        anyStatSucceeded = true
+                    } catch (_: Exception) {
+                        // Skip individual OEM-restricted packages without failing the full list.
+                    }
+                }
+                entries.add(
+                    AppCacheEntry(
+                        packageName = pkg,
+                        appName = label,
+                        cacheBytes = cacheBytes,
+                        dataBytes = dataBytes,
+                        appBytes = appBytes
+                    )
+                )
+            }
+
+            val statsSupported = canQueryStats && (anyStatSucceeded || launchables.isEmpty())
+            val sorted = if (statsSupported) {
+                entries.sortedWith(
+                    compareByDescending<AppCacheEntry> { it.cacheBytes }
+                        .thenByDescending { it.dataBytes }
+                        .thenBy { it.appName.lowercase() }
+                )
+            } else {
+                entries.sortedBy { it.appName.lowercase() }
+            }
+
+            val sliced = if (limit > 0) sorted.take(limit) else sorted
+            val arr = JSArray()
+            for (item in sliced) {
+                arr.put(
+                    JSObject().apply {
+                        put("packageName", item.packageName)
+                        put("appName", item.appName)
+                        put("cacheBytes", item.cacheBytes)
+                        put("dataBytes", item.dataBytes)
+                        put("appBytes", item.appBytes)
+                    }
+                )
+            }
+
+            invoke.resolve(
+                JSObject().apply {
+                    put("apps", arr)
+                    put("hasUsageStats", hasUsage)
+                    put("statsSupported", statsSupported)
+                    put("totalApps", entries.size)
+                }
+            )
+        } catch (ex: Exception) {
+            invoke.reject("Failed to query app caches: ${ex.message}")
+        }
+    }
+
+    @Command
+    fun openAppInfo(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(PackageArgs::class.java)
+            val pkg = args.packageName.trim()
+            if (
+                pkg.isEmpty() ||
+                pkg.contains('/') ||
+                pkg.contains('\\') ||
+                pkg.contains("..") ||
+                pkg.any { it.isISOControl() }
+            ) {
+                invoke.reject("Invalid package name.")
+                return
+            }
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$pkg")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+            invoke.resolve()
+        } catch (ex: Exception) {
+            invoke.reject("Unable to open App Info: ${ex.message}")
         }
     }
 }

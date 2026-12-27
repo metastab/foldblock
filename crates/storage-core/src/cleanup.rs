@@ -11,6 +11,11 @@ use crate::model::{
     now_epoch_secs, ActionPlan, CleanupItem, CleanupTargetKind, RiskTier, SCHEMA_VERSION,
 };
 
+#[cfg(any(target_os = "android", test))]
+pub mod android_duplicates;
+#[cfg(any(target_os = "android", test))]
+pub mod android_junk;
+
 pub const DEFAULT_PLAN_TTL_SECS: u64 = 600;
 pub const MAX_PLAN_TTL_SECS: u64 = 3600;
 pub const JOURNAL_KEEP_SIZE_ARG: &str = "64M";

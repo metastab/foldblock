@@ -20,6 +20,7 @@ jwalk.workspace = true
 rustix.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+blake3 = { version = "1", default-features = false, features = ["pure"] }
 rustix.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -35,4 +36,5 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+blake3 = { version = "1", default-features = false, features = ["pure"] }
 tempfile.workspace = true

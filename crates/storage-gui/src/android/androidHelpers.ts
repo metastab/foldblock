@@ -31,6 +31,102 @@ export interface AndroidStorageSummary {
 
 export type AndroidTabId = "overview" | "analyzer" | "cleanup" | "settings";
 
+export type AndroidJunkCategoryId =
+  | "thumbnails"
+  | "trash_pending"
+  | "logs_temp"
+  | "whatsapp_sent"
+  | "whatsapp_old_db"
+  | "obsolete_apks"
+  | "empty_dirs";
+
+export interface AndroidJunkItem {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  isDir: boolean;
+  mtimeEpoch: number;
+  badge: string | null;
+}
+
+export interface AndroidJunkCategory {
+  id: AndroidJunkCategoryId;
+  title: string;
+  description: string;
+  defaultSelected: boolean;
+  requiresReview: boolean;
+  totalBytes: number;
+  itemCount: number;
+  items: AndroidJunkItem[];
+}
+
+export interface AndroidJunkReport {
+  root: string;
+  categories: AndroidJunkCategory[];
+  totalReclaimableBytes: number;
+  defaultSelectedBytes: number;
+  skippedCount: number;
+  truncated: boolean;
+  elapsedMs: number;
+}
+
+export interface AndroidDuplicateFile {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  mtimeEpoch: number;
+  suggestedKeep: boolean;
+  locationLabel: string;
+}
+
+export interface AndroidDuplicateGroup {
+  hash: string;
+  fileSize: number;
+  reclaimableBytes: number;
+  files: AndroidDuplicateFile[];
+}
+
+export interface AndroidDuplicateReport {
+  root: string;
+  groups: AndroidDuplicateGroup[];
+  totalReclaimableBytes: number;
+  duplicateGroupCount: number;
+  duplicateFileCount: number;
+  tier1Candidates: number;
+  tier2Candidates: number;
+  tier3Hashed: number;
+  minSizeBytes: number;
+  cancelled: boolean;
+  elapsedMs: number;
+}
+
+export interface AndroidDeleteFailure {
+  path: string;
+  reason: string;
+}
+
+export interface AndroidDeleteResult {
+  deletedCount: number;
+  freedBytes: number;
+  deletedMediaPaths: string[];
+  failures: AndroidDeleteFailure[];
+}
+
+export interface AndroidAppCacheEntry {
+  packageName: string;
+  appName: string;
+  cacheBytes: number;
+  dataBytes: number;
+  appBytes: number;
+}
+
+export interface AndroidAppCachesResponse {
+  apps: AndroidAppCacheEntry[];
+  hasUsageStats: boolean;
+  statsSupported: boolean;
+  totalApps: number;
+}
+
 export function normalizePosixPath(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed === "/") return "/";
