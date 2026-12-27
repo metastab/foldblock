@@ -307,6 +307,14 @@ pub enum CleanupTargetKind {
     Updates,
     #[cfg(target_os = "windows")]
     Review,
+    #[cfg(target_os = "android")]
+    Thumbnails,
+    #[cfg(target_os = "android")]
+    EmptyDirs,
+    #[cfg(target_os = "android")]
+    Trash,
+    #[cfg(target_os = "android")]
+    Downloads,
 }
 
 impl CleanupTargetKind {
@@ -330,6 +338,14 @@ impl CleanupTargetKind {
             Self::Updates => "updates",
             #[cfg(target_os = "windows")]
             Self::Review => "review",
+            #[cfg(target_os = "android")]
+            Self::Thumbnails => "thumbnails",
+            #[cfg(target_os = "android")]
+            Self::EmptyDirs => "emptydirs",
+            #[cfg(target_os = "android")]
+            Self::Trash => "trash",
+            #[cfg(target_os = "android")]
+            Self::Downloads => "downloads",
         }
     }
 
@@ -353,6 +369,14 @@ impl CleanupTargetKind {
             "updates" | "update" | "updaters" | "squirrel" => Some(Self::Updates),
             #[cfg(target_os = "windows")]
             "review" | "optional" => Some(Self::Review),
+            #[cfg(target_os = "android")]
+            "thumbnails" | "thumbs" => Some(Self::Thumbnails),
+            #[cfg(target_os = "android")]
+            "emptydirs" | "empty" => Some(Self::EmptyDirs),
+            #[cfg(target_os = "android")]
+            "trash" => Some(Self::Trash),
+            #[cfg(target_os = "android")]
+            "downloads" | "download" => Some(Self::Downloads),
             _ => None,
         }
     }

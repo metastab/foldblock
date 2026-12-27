@@ -156,6 +156,11 @@ pub fn read_proc_mountinfo() -> Result<Vec<MountInfo>> {
     crate::windows::enumerate_windows_mounts()
 }
 
+#[cfg(target_os = "android")]
+pub fn read_proc_mountinfo() -> Result<Vec<MountInfo>> {
+    crate::platform::android::enumerate_android_mounts()
+}
+
 pub fn is_virtual_fs(fs_type: &str, mount_point: &str) -> bool {
     let fs_lower = fs_type.to_ascii_lowercase();
     if IGNORED_FS_TYPES.contains(&fs_lower.as_str()) {
@@ -182,6 +187,11 @@ pub fn is_system_protected_mount(mount_point: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub fn is_system_protected_mount(mount_point: &str) -> bool {
     crate::windows::is_windows_system_drive(mount_point)
+}
+
+#[cfg(target_os = "android")]
+pub fn is_system_protected_mount(mount_point: &str) -> bool {
+    crate::platform::android::is_protected_android_path(Path::new(mount_point))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -226,6 +236,11 @@ pub fn statvfs_bytes(path: &Path) -> Result<StatVfsBytes> {
 #[cfg(target_os = "windows")]
 pub fn statvfs_bytes(path: &Path) -> Result<StatVfsBytes> {
     crate::windows::statvfs_bytes_windows(path)
+}
+
+#[cfg(target_os = "android")]
+pub fn statvfs_bytes(path: &Path) -> Result<StatVfsBytes> {
+    crate::platform::android::statvfs_bytes_android(path)
 }
 
 pub fn evaluate_mount_status(

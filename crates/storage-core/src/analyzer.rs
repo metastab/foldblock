@@ -7,6 +7,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(any(target_os = "android", test))]
+pub mod android;
 #[cfg(target_os = "windows")]
 pub mod windows_common;
 #[cfg(target_os = "windows")]
@@ -24,7 +26,7 @@ use std::sync::atomic::AtomicU8;
 use std::time::Instant;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
 use jwalk::WalkDir;
 use serde::{Deserialize, Serialize};
 
@@ -301,7 +303,7 @@ fn build_globset(patterns: &[String]) -> Result<Option<GlobSet>> {
     Ok(Some(set))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
 fn is_excluded(globset: Option<&GlobSet>, rel_path: &Path, file_name: &str) -> bool {
     let Some(gs) = globset else {
         return false;
@@ -328,6 +330,12 @@ fn allocated_file_bytes(_path: &Path, meta: &std::fs::Metadata) -> u64 {
     meta.blocks().saturating_mul(512)
 }
 
+#[cfg(target_os = "android")]
+fn allocated_file_bytes(_path: &Path, meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
+}
+
 #[cfg(target_os = "windows")]
 fn allocated_file_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
     if meta.file_type().is_symlink() || crate::windows::windows_is_reparse_point(meta) {
@@ -336,7 +344,7 @@ fn allocated_file_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
     crate::windows::windows_allocated_bytes(path, meta.len())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn clean_display_path(path: PathBuf) -> PathBuf {
     path
 }
@@ -346,7 +354,7 @@ fn clean_display_path(path: PathBuf) -> PathBuf {
     crate::windows::strip_windows_verbatim_prefix(&path)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
 struct TempNode {
     name: String,
     path: PathBuf,
@@ -402,9 +410,14 @@ impl ScanProgressCounters {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     pub fn backend_hint(&self) -> Option<&'static str> {
         Some("walker")
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn backend_hint(&self) -> Option<&'static str> {
+        Some("android_posix")
     }
 }
 
@@ -435,6 +448,11 @@ pub fn is_protected_analyzer_path(path: &Path) -> bool {
 #[cfg(target_os = "windows")]
 pub fn is_protected_analyzer_path(path: &Path) -> bool {
     crate::windows::is_windows_protected_analyzer_path(path)
+}
+
+#[cfg(target_os = "android")]
+pub fn is_protected_analyzer_path(path: &Path) -> bool {
+    crate::platform::android::is_protected_android_path(path)
 }
 
 pub fn delete_analyzer_path_checked(target: &Path, extra_protected: &[PathBuf]) -> Result<u64> {
@@ -549,13 +567,13 @@ pub fn scan_path_with_mode(
                 let ml = m.mount_point.to_ascii_lowercase();
                 rl == ml || rl.starts_with(&ml)
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             {
                 root_str == m.mount_point
                     || (m.mount_point == "/" && root_str.starts_with('/'))
                     || root_str.starts_with(&format!("{}/", m.mount_point.trim_end_matches('/')))
             }
-            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
             {
                 let _ = (&root_str, m);
                 false
@@ -699,7 +717,52 @@ pub fn scan_path_with_mode(
         })
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    {
+        let root_name = canonical_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| root_str.clone());
+        let outcome = android::run_android_scan(
+            &canonical_root,
+            &root_name,
+            mtime_secs(&root_meta),
+            globset,
+            opts.apparent_size,
+            progress,
+        )?;
+        let (fs_used_bytes, fs_total_bytes, unaccounted_bytes) = if is_mount_root {
+            match statvfs_bytes(&canonical_root) {
+                Ok(st) => {
+                    let unacc = st.used_bytes.saturating_sub(outcome.tree.allocated_bytes);
+                    (Some(st.used_bytes), Some(st.total_bytes), Some(unacc))
+                }
+                Err(_) => (None, None, None),
+            }
+        } else {
+            (None, None, None)
+        };
+        Ok(ScanReport {
+            root: root_str,
+            fs_type,
+            one_file_system: opts.one_file_system,
+            total_scanned_bytes: outcome.tree.allocated_bytes,
+            total_apparent_bytes: outcome.tree.apparent_bytes,
+            fs_used_bytes,
+            fs_total_bytes,
+            unaccounted_bytes,
+            skipped_count: outcome.skipped_count,
+            skipped_paths: outcome.skipped_paths,
+            scan_backend: outcome.scan_backend,
+            fallback_reason: outcome.fallback_reason,
+            elapsed_ms: outcome.elapsed_ms,
+            tree: outcome.tree,
+            extensions: outcome.extensions,
+        })
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
         let mut arena = vec![TempNode {
             name: canonical_root
@@ -913,7 +976,7 @@ pub fn scan_path_with_mode(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
 fn finalize_tree(arena: &[TempNode], root_idx: usize) -> FsNode {
     // Iterative post-order construction so deep trees never overflow the call stack.
     let mut built: Vec<Option<FsNode>> = vec![None; arena.len()];

@@ -1,53 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod commands;
-mod desktop;
-#[cfg(target_os = "linux")]
-mod polkit_agent;
-
-use commands::GuiState;
-
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .manage(GuiState::default())
-        .invoke_handler(tauri::generate_handler![
-            commands::get_overview,
-            commands::list_devices,
-            commands::get_device_sysfs,
-            commands::read_device_smart,
-            commands::device_action,
-            commands::get_btrfs_status,
-            commands::btrfs_action,
-            commands::scan_cleanup,
-            commands::execute_cleanup,
-            commands::start_analyze,
-            commands::cancel_analyze,
-            commands::get_analyze_elevation_status,
-            commands::set_uac_prompt_dismissed,
-            commands::relaunch_elevated_for_scan,
-            commands::get_initial_scan_path,
-            commands::trash_analyzer_path,
-            commands::delete_analyzer_path,
-            commands::read_dot_hidden,
-            commands::get_entry_metadata,
-            commands::restore_trashed_paths,
-            commands::list_open_with_apps,
-            commands::open_path_with_app,
-            commands::open_path_with_command,
-            commands::reveal_in_file_manager,
-            commands::open_terminal_here,
-            commands::copy_text,
-            commands::list_apps,
-            commands::app_action,
-            commands::read_system_theme_seed,
-            commands::read_system_theme_info,
-            commands::submit_polkit_auth,
-            commands::get_platform,
-            commands::get_cached_update_status,
-            commands::check_for_updates,
-            commands::open_release_page,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running Foldblock");
+    storage_gui_lib::run();
 }

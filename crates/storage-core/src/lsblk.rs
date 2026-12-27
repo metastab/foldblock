@@ -197,6 +197,11 @@ pub fn read_lsblk_devices() -> Result<Vec<BlockDevice>> {
     crate::windows::read_windows_devices()
 }
 
+#[cfg(target_os = "android")]
+pub fn read_lsblk_devices() -> Result<Vec<BlockDevice>> {
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

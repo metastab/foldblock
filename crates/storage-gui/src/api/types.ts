@@ -180,7 +180,11 @@ export type CleanupTargetKind =
   | "browser"
   | "appcache"
   | "updates"
-  | "review";
+  | "review"
+  | "thumbnails"
+  | "emptydirs"
+  | "trash"
+  | "downloads";
 export type CleanupActionMode =
   | "clear_dir_contents"
   | "remove_dir"

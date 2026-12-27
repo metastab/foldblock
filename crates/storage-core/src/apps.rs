@@ -773,6 +773,11 @@ pub fn discover_installed_apps(_env: &AppDiscoveryEnv) -> Result<Vec<InstalledAp
     crate::windows::discover_windows_installed_apps()
 }
 
+#[cfg(target_os = "android")]
+pub fn discover_installed_apps(_env: &AppDiscoveryEnv) -> Result<Vec<InstalledApp>> {
+    Ok(Vec::new())
+}
+
 #[cfg(target_os = "linux")]
 fn discover_installed_apps_linux(env: &AppDiscoveryEnv) -> Result<Vec<InstalledApp>> {
     let mut apps = Vec::new();

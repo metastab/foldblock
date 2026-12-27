@@ -7,6 +7,7 @@ pub mod ipc;
 pub mod lsblk;
 pub mod model;
 pub mod mountinfo;
+pub mod platform;
 pub mod smart;
 pub mod snapper;
 pub mod update_check;

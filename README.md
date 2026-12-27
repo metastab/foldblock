@@ -2,8 +2,8 @@
   <img src="data/icons/hicolor/scalable/apps/org.foldblock.App.svg" width="84" height="84" alt="Foldblock logo" />
   <h1>Foldblock</h1>
   <p>
-    <strong>A modern Material 3 disk analyzer, cleanup utility, drive telemetry inspector, and app remover for Linux and Windows.</strong><br />
-    Available as a native desktop GUI, an interactive terminal UI (<code>foldblock-tui</code>), and a fast CLI (<code>foldblock-cli</code>).
+    <strong>A modern Material 3 disk analyzer, cleanup utility, drive telemetry inspector, and app remover for Linux, Windows, and Android.</strong><br />
+    Available as a native desktop GUI, an isolated Android APK (public shared storage), an interactive terminal UI (<code>foldblock-tui</code>), and a fast CLI (<code>foldblock-cli</code>).
   </p>
 
   <p>
@@ -34,17 +34,18 @@
   <img src="https://img.shields.io/badge/Hyprland-58E1FF?style=for-the-badge&logo=hyprland&logoColor=000000" alt="Hyprland" />
   <img src="https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=000000" alt="Linux" />
   <img src="https://img.shields.io/badge/Windows_10%2F11-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0zIDQuNSAxMS4yIDMuM3Y4LjJIM1Y0LjV6bTkuMi0xLjNMMjEgMnY5LjVoLTguOFYzLjJ6TTMgMTIuNWg4LjJ2OC4yTDMgMTkuNXYtN3ptOS4yIDBIMjFWMjJsLTguOC0xLjJ2LTguM3oiLz48L3N2Zz4%3D" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/Android_11+-3DDC84?style=for-the-badge&logo=android&logoColor=000000" alt="Android 11+" />
   <img src="https://img.shields.io/badge/systemd-201A26?style=for-the-badge&logo=systemd&logoColor=white" alt="systemd" />
 </p>
 
 ## <img src="data/icons/readme/features.svg" width="24" height="24" align="absmiddle" alt="" /> What It Includes
 
-- **Overview:** Mounted filesystem health, space left, inode telemetry, and quick jump to disk analysis.
+- **Overview:** Mounted filesystem health, space left, inode telemetry, and quick jump to disk analysis (on Android: honest **Scanned** vs **Apps / System / Restricted** partition gap bar + read-only external storage detection).
 - **Devices:** Drive hierarchy, SMART/NVMe health, SSD TRIM check, mount/unlock controls *(Linux)*, and safe eject.
 - **Btrfs & Snapper *(Linux)*:** Subvolumes, compression stats, snapshots, and scrub/balance actions.
-- **Cleanup:** Safe preview & cleanup for package caches, logs, shader caches, Windows Temp / Recycle Bin, and dev/build folders.
-- **Analyzer:** Interactive folder treemap & table with fast sorting, extension breakdown, open/reveal actions, and safe Trash / Recycle Bin or permanent delete.
-- **Apps:** Inspect installed apps (Pacman, AUR, Flatpak, local `.desktop` on Linux; Registry & AppData programs on Windows) with cache, user data, and complete uninstall controls.
+- **Cleanup:** Safe preview & cleanup for package caches, logs, shader caches, Windows Temp / Recycle Bin, public Android thumbnail caches / empty folders, and dev/build folders.
+- **Analyzer:** Interactive folder treemap & table (touch cards + action bottom sheets on Android) with fast sorting, extension breakdown, open/share/reveal actions, and safe Trash / Recycle Bin or permanent delete.
+- **Apps *(Desktop)*:** Inspect installed apps (Pacman, AUR, Flatpak, local `.desktop` on Linux; Registry & AppData programs on Windows) with cache, user data, and complete uninstall controls.
 - **Adaptive Theme & Updates:** Syncs colors automatically with your desktop accent/wallpaper (Caelestia / Matugen / pywal on Linux, Windows Accent on Windows) or custom presets, with a built-in GitHub release checker.
 
 ---
@@ -58,6 +59,7 @@ Head to the **[Latest Release](https://github.com/metastab/foldblock/releases/la
 | **Desktop App (Windows 10 / 11)** | `Foldblock-<ver>-x64-setup.exe` or `.msi` | Native Windows installer (no admin required for setup `.exe`) |
 | **Desktop App (Arch / CachyOS)** | `foldblock-<ver>-x86_64.pkg.tar.zst` | Single-file Arch install (GUI + CLI + TUI + daemons) |
 | **Desktop App (Any Linux Distro)** | `Foldblock-<ver>-x86_64.AppImage` | Quickest way to try without installing |
+| **Android App (Sideload APK, ARM64)** | `Foldblock-android-<ver>-arm64.apk` | Isolated mobile GUI for public shared storage (no root required) |
 | **Terminal Only (Windows 10 / 11)** | `foldblock-cli-<ver>-windows-x86_64.zip` | Portable Windows `foldblock-cli.exe` & `foldblock-tui.exe` |
 | **Terminal Only (Arch / CachyOS)** | `foldblock-cli-<ver>-x86_64.pkg.tar.zst` | Lightweight CLI & TUI with no GUI dependencies |
 | **Terminal Only (Any Linux Distro)** | `foldblock-cli-<ver>-linux-x86_64.tar.gz` | Portable CLI & TUI bundle (`glibc >= 2.35`) |
@@ -77,9 +79,15 @@ Head to the **[Latest Release](https://github.com/metastab/foldblock/releases/la
   .\foldblock-cli.exe   # CLI commands (--help for options)
   ```
 
+### Option 2: Android (Sideloaded APK, v1 Public Shared Storage)
+
+- Install `Foldblock-android-<ver>-arm64.apk` on Android 11+ (`arm64-v8a`).
+- On first launch, grant **All files access** (`MANAGE_EXTERNAL_STORAGE`) when prompted so Foldblock can analyze `/storage/emulated/0`.
+- Restricted folders (`Android/data`, `Android/obb`, `/data`, `/system`, `/vendor`) are hard-skipped without root and shown calmly as **Restricted**.
+
 ---
 
-### Option 2: Portable AppImage (Any Linux Distro)
+### Option 3: Portable AppImage (Any Linux Distro)
 
 ```bash
 chmod +x Foldblock-*.AppImage
@@ -90,7 +98,7 @@ That's it — no installation or extra setup required.
 
 ---
 
-### Option 3: Arch Linux / CachyOS (Recommended on Arch)
+### Option 4: Arch Linux / CachyOS (Recommended on Arch)
 
 Download `foldblock-<ver>-x86_64.pkg.tar.zst` (standalone — includes the GUI, CLI, TUI, and daemons) and install it with one command:
 
@@ -118,7 +126,7 @@ systemctl --user enable --now storaged-user.service
 
 ---
 
-### Option 4: Terminal-Only CLI & TUI (Linux)
+### Option 5: Terminal-Only CLI & TUI (Linux)
 
 **On Arch / CachyOS:**
 ```bash

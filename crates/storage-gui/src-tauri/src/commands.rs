@@ -17,9 +17,11 @@ use crate::desktop::{
 use crate::polkit_agent::{
     ensure_desktop_polkit_agent, use_external_polkit_agent, PkttyAgentGuard, PolkitAuthBroker,
 };
+#[cfg(not(target_os = "android"))]
+use storage_core::analyzer::is_protected_analyzer_path;
 use storage_core::analyzer::{
-    delete_analyzer_path_checked, is_protected_analyzer_path, scan_path_with_mode, ScanMode,
-    ScanOptions, ScanProgressCounters, ScanReport,
+    delete_analyzer_path_checked, scan_path_with_mode, ScanMode, ScanOptions, ScanProgressCounters,
+    ScanReport,
 };
 use storage_core::apps::{
     clear_app_paths_checked, discover_installed_apps, AppDiscoveryEnv, AppSourceKind, InstalledApp,
@@ -27,7 +29,7 @@ use storage_core::apps::{
 #[cfg(target_os = "linux")]
 use storage_core::apps::{validate_flatpak_app_id, validate_pacman_package_name};
 use storage_core::build_local_snapshot;
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
 use storage_core::cleanup::{allowed_user_cleanup_roots, clear_directory_contents_checked};
 use storage_core::cleanup::{
     build_action_plan, default_cleanup_targets, scan_cleanup_plan, verify_action_plan,
@@ -63,7 +65,9 @@ use zbus::Connection;
 
 #[tauri::command]
 pub fn get_platform() -> &'static str {
-    if cfg!(target_os = "windows") {
+    if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
         "windows"
     } else {
         "linux"
@@ -1478,7 +1482,7 @@ pub async fn execute_cleanup(
         .collect();
     let total_user = user_items.len().max(1);
     let env = CleanupScanEnv::from_process_env();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     let allowed_roots = allowed_user_cleanup_roots(&env);
     #[cfg(target_os = "windows")]
     let win_env = storage_core::windows_cleanup::WindowsCleanupEnv::from_process_env();
@@ -1493,6 +1497,20 @@ pub async fn execute_cleanup(
                 current_item: Some(item.path.clone()),
             },
         );
+        #[cfg(target_os = "android")]
+        {
+            let _ = &env;
+            let item_clone = item.clone();
+            let removed = tokio::task::spawn_blocking(move || {
+                storage_core::platform::android::execute_android_cleanup_item(&item_clone)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            executed_items += 1;
+            reclaimed_bytes_estimated = reclaimed_bytes_estimated.saturating_add(removed);
+            messages.push(format!("{}: cleaned ({removed} bytes)", item.path));
+        }
         #[cfg(target_os = "windows")]
         {
             let item_clone = item.clone();
@@ -1525,7 +1543,7 @@ pub async fn execute_cleanup(
                 ));
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
         {
             let p = PathBuf::from(&item.path);
             let roots = allowed_roots.clone();
@@ -1895,18 +1913,26 @@ pub async fn start_analyze(
 #[tauri::command]
 pub async fn trash_analyzer_path(path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let raw_canon = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
-        #[cfg(target_os = "windows")]
-        let canonical = storage_core::windows::strip_windows_verbatim_prefix(&raw_canon);
-        #[cfg(not(target_os = "windows"))]
-        let canonical = raw_canon;
-        if is_protected_analyzer_path(&canonical) {
-            return Err(format!(
-                "Guardrail blocked deleting protected system path `{}`",
-                canonical.display()
-            ));
+        #[cfg(target_os = "android")]
+        {
+            let _ = path;
+            Err("Android shared storage does not expose a universal Trash bin; use Delete with confirmation.".to_string())
         }
-        trash::delete(&canonical).map_err(|e| e.to_string())
+        #[cfg(not(target_os = "android"))]
+        {
+            let raw_canon = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
+            #[cfg(target_os = "windows")]
+            let canonical = storage_core::windows::strip_windows_verbatim_prefix(&raw_canon);
+            #[cfg(not(target_os = "windows"))]
+            let canonical = raw_canon;
+            if is_protected_analyzer_path(&canonical) {
+                return Err(format!(
+                    "Guardrail blocked deleting protected system path `{}`",
+                    canonical.display()
+                ));
+            }
+            trash::delete(&canonical).map_err(|e| e.to_string())
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1922,6 +1948,13 @@ pub async fn delete_analyzer_path(path: String) -> Result<u64, String> {
             extra_protected.push(h.join(".local/share"));
             extra_protected.push(h.join(".local"));
             extra_protected.push(h);
+        }
+        #[cfg(target_os = "android")]
+        {
+            extra_protected.push(PathBuf::from("/storage/emulated/0"));
+            extra_protected.push(PathBuf::from("/storage/emulated/0/Android"));
+            extra_protected.push(PathBuf::from("/sdcard"));
+            extra_protected.push(PathBuf::from("/sdcard/Android"));
         }
         #[cfg(target_os = "windows")]
         {
@@ -2036,6 +2069,10 @@ pub async fn app_action(
                 ));
             }
             let mut msgs = Vec::new();
+            #[cfg(target_os = "android")]
+            {
+                let _ = (&app_handle, &state);
+            }
             #[cfg(target_os = "windows")]
             {
                 let _ = (&app_handle, &state);
@@ -2467,6 +2504,194 @@ pub async fn open_release_page(app: AppHandle, url: String) -> Result<(), String
     app.opener()
         .open_url(&url, None::<&str>)
         .map_err(|e| format!("Failed to open release page: {e}"))
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn get_device_sysfs(_kname: String) -> Result<SysfsDeviceInfo, String> {
+    Err("Raw block device sysfs telemetry requires root on Android.".to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn read_device_smart(
+    _app: AppHandle,
+    _state: State<'_, GuiState>,
+    _device_or_uuid: String,
+) -> Result<SmartHealth, String> {
+    Err("SMART telemetry is unavailable without root on Android.".to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn device_action(
+    _app: AppHandle,
+    _state: State<'_, GuiState>,
+    _action: String,
+    _target: String,
+    _passphrase: Option<String>,
+) -> Result<String, String> {
+    Err("Mounting, formatting, and ejecting devices are not supported in Android v1.".to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn get_btrfs_status(_mount: Option<String>) -> Result<BtrfsStatus, String> {
+    Ok(BtrfsStatus {
+        supported: false,
+        btrfs_mounts: Vec::new(),
+        selected_mount: None,
+        summary: None,
+        snapshots: Vec::new(),
+        active_jobs: Vec::new(),
+        note: Some("Btrfs subvolume management is not available on Android.".to_string()),
+    })
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn btrfs_action(
+    _app: AppHandle,
+    _state: State<'_, GuiState>,
+    _action: String,
+    _mount: String,
+    _dusage: Option<u8>,
+    _description: Option<String>,
+    _snap_id: Option<u64>,
+) -> Result<String, String> {
+    Err("Btrfs actions are only supported on Linux.".to_string())
+}
+
+#[cfg(target_os = "android")]
+fn detect_system_theme_seed() -> Option<ThemeSeedInfo> {
+    None
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn read_dot_hidden(_dir: String) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidExternalVolumeDto {
+    pub name: String,
+    pub path: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+    pub is_removable: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidStorageSummaryDto {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub free_bytes: u64,
+    pub external_volumes: Vec<AndroidExternalVolumeDto>,
+}
+
+#[tauri::command]
+pub async fn android_has_all_files_access(app: AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_plugin::has_all_files_access(&app)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub async fn android_request_all_files_access(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_plugin::request_all_files_access(&app)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn android_get_storage_summary(
+    app: AppHandle,
+) -> Result<AndroidStorageSummaryDto, String> {
+    #[cfg(target_os = "android")]
+    {
+        match crate::android_plugin::get_storage_summary(&app) {
+            Ok(summary) => Ok(AndroidStorageSummaryDto {
+                total_bytes: summary.total_bytes,
+                used_bytes: summary.used_bytes,
+                free_bytes: summary.free_bytes,
+                external_volumes: summary
+                    .external_volumes
+                    .into_iter()
+                    .map(|v| AndroidExternalVolumeDto {
+                        name: v.name,
+                        path: v.path,
+                        total_bytes: v.total_bytes,
+                        free_bytes: v.free_bytes,
+                        is_removable: v.is_removable,
+                    })
+                    .collect(),
+            }),
+            Err(_) => {
+                let st = storage_core::platform::android::statvfs_bytes_android(Path::new(
+                    storage_core::platform::android::PRIMARY_STORAGE_ROOT,
+                ))
+                .map_err(|e| e.to_string())?;
+                Ok(AndroidStorageSummaryDto {
+                    total_bytes: st.total_bytes,
+                    used_bytes: st.used_bytes,
+                    free_bytes: st.available_bytes,
+                    external_volumes: Vec::new(),
+                })
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("android_get_storage_summary is only supported on Android.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_open_file(app: AppHandle, path: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        if storage_core::platform::android::is_restricted_android_path(Path::new(&path)) {
+            return Err("Restricted Android path cannot be opened without root.".to_string());
+        }
+        crate::android_plugin::open_file(&app, &path)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, path);
+        Err("android_open_file is only supported on Android.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_share_file(app: AppHandle, path: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        if storage_core::platform::android::is_restricted_android_path(Path::new(&path)) {
+            return Err("Restricted Android path cannot be shared without root.".to_string());
+        }
+        crate::android_plugin::share_file(&app, &path)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, path);
+        Err("android_share_file is only supported on Android.".to_string())
+    }
 }
 
 #[cfg(test)]

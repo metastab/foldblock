@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+name = "storage_gui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -19,6 +23,8 @@ storage-core.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tokio.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 trash.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

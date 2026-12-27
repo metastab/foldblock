@@ -44,6 +44,10 @@ const TARGET_LABELS: Record<CleanupTargetKind, string> = {
   appcache: "Apps",
   updates: "Updates",
   review: "Review",
+  thumbnails: "Thumbnails",
+  emptydirs: "Empty Folders",
+  trash: "Trash",
+  downloads: "Downloads",
 };
 
 function itemKey(item: CleanupItem): string {

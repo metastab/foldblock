@@ -77,7 +77,24 @@ export const api = {
   listApps: (scope: string) => invoke<InstalledApp[]>("list_apps", { scope }),
   appAction: (action: "clean_cache" | "clean_storage" | "uninstall", pkg: string) =>
     invoke<string>("app_action", { action, pkg }),
-  getPlatform: () => invoke<"linux" | "windows">("get_platform"),
+  getPlatform: () => invoke<"linux" | "windows" | "android">("get_platform"),
+  androidHasAllFilesAccess: () => invoke<boolean>("android_has_all_files_access"),
+  androidRequestAllFilesAccess: () => invoke<void>("android_request_all_files_access"),
+  androidGetStorageSummary: () =>
+    invoke<{
+      totalBytes: number;
+      usedBytes: number;
+      freeBytes: number;
+      externalVolumes: {
+        name: string;
+        path: string | null;
+        totalBytes: number | null;
+        freeBytes: number | null;
+        isRemovable: boolean;
+      }[];
+    }>("android_get_storage_summary"),
+  androidOpenFile: (path: string) => invoke<void>("android_open_file", { path }),
+  androidShareFile: (path: string) => invoke<void>("android_share_file", { path }),
   getCachedUpdateStatus: () => invoke<UpdateCheckResult>("get_cached_update_status"),
   checkForUpdates: (force: boolean) => invoke<UpdateCheckResult>("check_for_updates", { force }),
   openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),

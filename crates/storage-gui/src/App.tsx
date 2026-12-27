@@ -27,6 +27,7 @@ import { BtrfsView } from "./views/BtrfsView";
 import { CleanupView } from "./views/CleanupView";
 import { DevicesView } from "./views/DevicesView";
 import { OverviewView } from "./views/OverviewView";
+import { AndroidAppShell } from "./android/AndroidAppShell";
 
 interface ToastMessage {
   id: number;
@@ -55,7 +56,11 @@ const SEARCH_PLACEHOLDERS: Record<NavTabId, string> = {
 };
 
 export function App() {
-  const [platform, setPlatform] = useState<"linux" | "windows">("linux");
+  const [platform, setPlatform] = useState<"linux" | "windows" | "android">(() =>
+    typeof navigator !== "undefined" && /android/i.test(navigator.userAgent)
+      ? "android"
+      : "linux",
+  );
   const [activeTab, setActiveTab] = useState<NavTabId>("overview");
   const [searchQuery, setSearchQuery] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -128,7 +133,7 @@ export function App() {
     api
       .getPlatform()
       .then((p) => {
-        if (p === "windows" || p === "linux") {
+        if (p === "windows" || p === "linux" || p === "android") {
           setPlatform(p);
           if (p === "windows") {
             setActiveTab((cur) => (cur === "btrfs" ? "overview" : cur));
@@ -171,9 +176,9 @@ export function App() {
     saveThemePreferences(prefs);
   }, [prefs]);
 
-  // Dynamic theme mode (default): sync from desktop wallpaper on launch & poll every 4s.
+  // Dynamic theme mode (default on desktop): sync from desktop wallpaper on launch & poll every 4s.
   useEffect(() => {
-    if (prefs.mode !== "dynamic") return;
+    if (platform === "android" || prefs.mode !== "dynamic") return;
     let cancelled = false;
 
     const syncDesktopSeed = async () => {
@@ -255,6 +260,7 @@ export function App() {
   }, [notify]);
 
   useEffect(() => {
+    if (platform === "android") return;
     let unlistenPrompt: (() => void) | undefined;
     let unlistenClosed: (() => void) | undefined;
     void api
@@ -275,11 +281,12 @@ export function App() {
       unlistenPrompt?.();
       unlistenClosed?.();
     };
-  }, []);
+  }, [platform]);
 
   useEffect(() => {
+    if (platform === "android") return;
     void loadOverview();
-  }, [loadOverview]);
+  }, [loadOverview, platform]);
 
   // Global keyboard shortcuts (Ctrl+K, 1-6 tabs, Esc, and mouse side button prevention)
   useEffect(() => {
@@ -415,6 +422,24 @@ export function App() {
   }, [effectiveReducedMotion, loadOverview, manualRefreshing, notify]);
 
   const alertCount = useMemo(() => overview?.alerts.length ?? 0, [overview]);
+  const desktopPlatform: "linux" | "windows" = platform === "windows" ? "windows" : "linux";
+
+  if (platform === "android") {
+    return (
+      <ReducedMotionContext.Provider value={effectiveReducedMotion}>
+        <MotionConfig reducedMotion={effectiveReducedMotion ? "always" : "never"}>
+          <AndroidAppShell
+            prefs={prefs}
+            onUpdatePrefs={setPrefs}
+            updateStatus={updateStatus}
+            checkingUpdates={checkingUpdates}
+            onCheckForUpdates={() => void handleCheckForUpdates()}
+            onOpenReleasePage={handleOpenReleasePage}
+          />
+        </MotionConfig>
+      </ReducedMotionContext.Provider>
+    );
+  }
 
   return (
     <ReducedMotionContext.Provider value={effectiveReducedMotion}>
@@ -430,7 +455,7 @@ export function App() {
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             searchPlaceholder={
-              platform === "windows" && activeTab === "apps"
+              desktopPlatform === "windows" && activeTab === "apps"
                 ? "Search installed Windows applications..."
                 : SEARCH_PLACEHOLDERS[activeTab]
             }
@@ -488,7 +513,7 @@ export function App() {
 
               {activeTab === "devices" && (
                 <DevicesView
-                  platform={platform}
+                  platform={desktopPlatform}
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
                   drawerOpen={drawerOpen}
@@ -499,7 +524,7 @@ export function App() {
                 />
               )}
 
-              {activeTab === "btrfs" && platform !== "windows" && (
+              {activeTab === "btrfs" && desktopPlatform !== "windows" && (
                 <BtrfsView
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
@@ -512,7 +537,7 @@ export function App() {
 
               {activeTab === "cleanup" && (
                 <CleanupView
-                  platform={platform}
+                  platform={desktopPlatform}
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
                   drawerOpen={drawerOpen}
@@ -529,7 +554,7 @@ export function App() {
 
               {activeTab === "analyzer" && (
                 <AnalyzerView
-                  platform={platform}
+                  platform={desktopPlatform}
                   mounts={overview?.mounts ?? []}
                   requestedPath={analyzerRequestedPath}
                   onClearRequestedPath={() => setAnalyzerRequestedPath(null)}
@@ -545,7 +570,7 @@ export function App() {
 
               {activeTab === "apps" && (
                 <AppsView
-                  platform={platform}
+                  platform={desktopPlatform}
                   refreshTick={refreshTick}
                   searchQuery={searchQuery}
                   drawerOpen={drawerOpen}
@@ -558,7 +583,7 @@ export function App() {
           </div>
 
           <ThemeModal
-            platform={platform}
+            platform={desktopPlatform}
             open={themeOpen}
             prefs={prefs}
             onUpdatePrefs={setPrefs}

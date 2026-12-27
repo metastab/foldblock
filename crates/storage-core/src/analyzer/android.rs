@@ -1,0 +1,378 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use globset::GlobSet;
+
+use crate::analyzer::{
+    compute_extensions, extract_extension, AnalyzeSort, ExtensionStat, FsNode, ScanProgressCounters,
+};
+use crate::error::Result;
+use crate::platform::android::is_restricted_android_path;
+
+const MAX_SCAN_DEPTH: usize = 64;
+const MAX_SCAN_NODES: usize = 250_000;
+const MAX_SKIPPED_RECORDED: usize = 100;
+
+pub struct AndroidScanOutcome {
+    pub tree: FsNode,
+    pub extensions: Vec<ExtensionStat>,
+    pub skipped_count: u64,
+    pub skipped_paths: Vec<String>,
+    pub elapsed_ms: u64,
+    pub scan_backend: String,
+    pub fallback_reason: Option<String>,
+}
+
+struct ArenaNode {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    is_restricted: bool,
+    is_hidden: bool,
+    allocated_bytes: u64,
+    apparent_bytes: u64,
+    file_count: u64,
+    dir_count: u64,
+    mtime_epoch: u64,
+    extension: Option<String>,
+    children: Vec<usize>,
+}
+
+impl ArenaNode {
+    fn is_system_or_restricted(&self) -> bool {
+        self.is_restricted
+    }
+}
+
+fn meta_mtime_secs(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn meta_allocated_bytes(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
+}
+
+#[cfg(not(unix))]
+fn meta_allocated_bytes(meta: &std::fs::Metadata) -> u64 {
+    meta.len()
+}
+
+fn is_excluded_path(globset: Option<&GlobSet>, rel_path: &Path, name: &str) -> bool {
+    let Some(gs) = globset else {
+        return false;
+    };
+    gs.is_match(rel_path) || gs.is_match(name)
+}
+
+/// Bounded iterative POSIX directory walker tailored for Android FUSE/sdcardfs storage.
+///
+/// - Checks `is_restricted_android_path` BEFORE opening directories to avoid wasted `EACCES` syscalls.
+/// - Emits calm placeholder nodes (`is_restricted = true`, size `0`) so the UI renders `Restricted` / `—`.
+/// - Checks `progress.is_cancelled()` during traversal for responsive cancellation on backgrounding.
+pub fn run_android_scan(
+    canonical_root: &Path,
+    root_name: &str,
+    root_mtime: u64,
+    globset: Option<GlobSet>,
+    apparent_size: bool,
+    progress: Option<&ScanProgressCounters>,
+) -> Result<AndroidScanOutcome> {
+    let started = Instant::now();
+    let mut skipped_count = 0u64;
+    let mut skipped_paths: Vec<String> = Vec::new();
+    let mut cancelled = false;
+
+    let mut arena = vec![ArenaNode {
+        name: root_name.to_string(),
+        path: canonical_root.to_path_buf(),
+        is_dir: true,
+        is_restricted: is_restricted_android_path(canonical_root),
+        is_hidden: root_name.starts_with('.'),
+        allocated_bytes: 0,
+        apparent_bytes: 0,
+        file_count: 0,
+        dir_count: 0,
+        mtime_epoch: root_mtime,
+        extension: None,
+        children: Vec::new(),
+    }];
+
+    // Only recurse when the scan root itself is not hard-restricted.
+    if !arena[0].is_restricted {
+        let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+
+        while let Some((dir_idx, depth)) = stack.pop() {
+            if progress.is_some_and(ScanProgressCounters::is_cancelled) {
+                cancelled = true;
+                break;
+            }
+            if arena.len() >= MAX_SCAN_NODES {
+                break;
+            }
+            if depth >= MAX_SCAN_DEPTH {
+                skipped_count += 1;
+                if skipped_paths.len() < MAX_SKIPPED_RECORDED {
+                    skipped_paths.push(arena[dir_idx].path.display().to_string());
+                }
+                continue;
+            }
+
+            let dir_path = arena[dir_idx].path.clone();
+            let rd = match std::fs::read_dir(&dir_path) {
+                Ok(rd) => rd,
+                Err(_) => {
+                    skipped_count += 1;
+                    if skipped_paths.len() < MAX_SKIPPED_RECORDED {
+                        skipped_paths.push(dir_path.display().to_string());
+                    }
+                    continue;
+                }
+            };
+
+            let mut subdirs_to_visit: Vec<(usize, usize)> = Vec::new();
+            for entry_res in rd {
+                if progress.is_some_and(ScanProgressCounters::is_cancelled) {
+                    cancelled = true;
+                    break;
+                }
+                if arena.len() >= MAX_SCAN_NODES {
+                    break;
+                }
+                let entry = match entry_res {
+                    Ok(e) => e,
+                    Err(_) => {
+                        skipped_count += 1;
+                        continue;
+                    }
+                };
+                let entry_path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let rel = entry_path
+                    .strip_prefix(canonical_root)
+                    .unwrap_or(&entry_path);
+
+                if is_excluded_path(globset.as_ref(), rel, &name) {
+                    continue;
+                }
+
+                // Hard-skip BEFORE calling stat/read_dir on restricted Android paths.
+                if is_restricted_android_path(&entry_path) {
+                    let restricted_idx = arena.len();
+                    arena.push(ArenaNode {
+                        name,
+                        path: entry_path.clone(),
+                        is_dir: true,
+                        is_restricted: true,
+                        is_hidden: false,
+                        allocated_bytes: 0,
+                        apparent_bytes: 0,
+                        file_count: 0,
+                        dir_count: 0,
+                        mtime_epoch: 0,
+                        extension: None,
+                        children: Vec::new(),
+                    });
+                    arena[dir_idx].children.push(restricted_idx);
+                    skipped_count += 1;
+                    if skipped_paths.len() < MAX_SKIPPED_RECORDED {
+                        skipped_paths.push(entry_path.display().to_string());
+                    }
+                    continue;
+                }
+
+                let meta = match std::fs::symlink_metadata(&entry_path) {
+                    Ok(m) => m,
+                    Err(_) => {
+                        skipped_count += 1;
+                        if skipped_paths.len() < MAX_SKIPPED_RECORDED {
+                            skipped_paths.push(entry_path.display().to_string());
+                        }
+                        continue;
+                    }
+                };
+
+                let ft = meta.file_type();
+                if ft.is_symlink() {
+                    continue;
+                }
+
+                let is_dir = ft.is_dir();
+                let is_hidden = name.starts_with('.');
+                let (alloc, apparent, file_count, ext) = if is_dir {
+                    if let Some(p) = progress {
+                        p.entries_seen.fetch_add(1, Ordering::Relaxed);
+                    }
+                    (0, 0, 0, None)
+                } else if ft.is_file() {
+                    let apparent = meta.len();
+                    let alloc = meta_allocated_bytes(&meta);
+                    let ext = extract_extension(&name);
+                    if let Some(p) = progress {
+                        p.files_seen.fetch_add(1, Ordering::Relaxed);
+                        p.entries_seen.fetch_add(1, Ordering::Relaxed);
+                        p.bytes_seen.fetch_add(
+                            if apparent_size { apparent } else { alloc },
+                            Ordering::Relaxed,
+                        );
+                    }
+                    (alloc, apparent, 1, ext)
+                } else {
+                    continue;
+                };
+
+                let child_idx = arena.len();
+                arena.push(ArenaNode {
+                    name,
+                    path: entry_path,
+                    is_dir,
+                    is_restricted: false,
+                    is_hidden,
+                    allocated_bytes: alloc,
+                    apparent_bytes: apparent,
+                    file_count,
+                    dir_count: 0,
+                    mtime_epoch: meta_mtime_secs(&meta),
+                    extension: ext,
+                    children: Vec::new(),
+                });
+                arena[dir_idx].children.push(child_idx);
+                if is_dir {
+                    subdirs_to_visit.push((child_idx, depth + 1));
+                }
+            }
+
+            if cancelled {
+                break;
+            }
+            for sub in subdirs_to_visit {
+                stack.push(sub);
+            }
+        }
+    }
+
+    let tree = finalize_android_tree(&arena, 0);
+    let extensions = compute_extensions(&tree, apparent_size, AnalyzeSort::Size, false, None);
+    let fallback_reason = if cancelled {
+        Some("Scan cancelled before completion".to_string())
+    } else if arena.len() >= MAX_SCAN_NODES {
+        Some(format!(
+            "Scan reached safety limit of {MAX_SCAN_NODES} entries"
+        ))
+    } else {
+        None
+    };
+
+    Ok(AndroidScanOutcome {
+        tree,
+        extensions,
+        skipped_count,
+        skipped_paths,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        scan_backend: "android_posix".to_string(),
+        fallback_reason,
+    })
+}
+
+fn finalize_android_tree(arena: &[ArenaNode], root_idx: usize) -> FsNode {
+    let mut built: Vec<Option<FsNode>> = vec![None; arena.len()];
+    let mut stack: Vec<(usize, bool)> = vec![(root_idx, false)];
+
+    while let Some((idx, visited)) = stack.pop() {
+        let n = &arena[idx];
+        if visited || n.children.is_empty() {
+            let mut children = Vec::with_capacity(n.children.len());
+            let mut alloc = n.allocated_bytes;
+            let mut apparent = n.apparent_bytes;
+            let mut files = n.file_count;
+            let mut dirs = n.dir_count;
+            let mut mtime = n.mtime_epoch;
+
+            for &child_idx in &n.children {
+                if let Some(child) = built[child_idx].take() {
+                    alloc = alloc.saturating_add(child.allocated_bytes);
+                    apparent = apparent.saturating_add(child.apparent_bytes);
+                    files = files.saturating_add(child.file_count);
+                    dirs = dirs.saturating_add(child.dir_count);
+                    if child.is_dir {
+                        dirs = dirs.saturating_add(1);
+                    }
+                    mtime = mtime.max(child.mtime_epoch);
+                    children.push(child);
+                }
+            }
+
+            built[idx] = Some(FsNode {
+                name: n.name.clone(),
+                path: n.path.to_string_lossy().into_owned(),
+                is_dir: n.is_dir,
+                allocated_bytes: alloc,
+                apparent_bytes: apparent,
+                file_count: files,
+                dir_count: dirs,
+                mtime_epoch: mtime,
+                extension: n.extension.clone(),
+                is_hidden: n.is_hidden,
+                is_system: n.is_system_or_restricted(),
+                children,
+            });
+        } else {
+            stack.push((idx, true));
+            for &child_idx in n.children.iter().rev() {
+                stack.push((child_idx, false));
+            }
+        }
+    }
+
+    built[root_idx].take().unwrap_or(FsNode {
+        name: String::new(),
+        path: String::new(),
+        is_dir: true,
+        allocated_bytes: 0,
+        apparent_bytes: 0,
+        file_count: 0,
+        dir_count: 0,
+        mtime_epoch: 0,
+        extension: None,
+        is_hidden: false,
+        is_system: false,
+        children: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_tree_and_supports_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("DCIM")).unwrap();
+        std::fs::write(tmp.path().join("DCIM/photo.jpg"), vec![0u8; 4096]).unwrap();
+        std::fs::write(tmp.path().join("notes.txt"), b"hello android").unwrap();
+
+        let counters = ScanProgressCounters::default();
+        let outcome = run_android_scan(tmp.path(), "root", 0, None, true, Some(&counters)).unwrap();
+        assert_eq!(outcome.scan_backend, "android_posix");
+        assert_eq!(outcome.tree.file_count, 2);
+        assert_eq!(outcome.tree.apparent_bytes, 4096 + 13);
+        assert!(outcome.fallback_reason.is_none());
+
+        // Pre-cancelled scan terminates immediately without descending.
+        let cancelled = ScanProgressCounters::default();
+        cancelled.cancel();
+        let early = run_android_scan(tmp.path(), "root", 0, None, true, Some(&cancelled)).unwrap();
+        assert_eq!(early.tree.file_count, 0);
+        assert!(early
+            .fallback_reason
+            .as_deref()
+            .unwrap()
+            .contains("cancelled"));
+    }
+}

@@ -363,6 +363,22 @@ pub fn scan_cleanup_items(
     Ok(crate::windows::scan_windows_cleanup_items(targets, env))
 }
 
+#[cfg(target_os = "android")]
+pub fn scan_cleanup_items(
+    targets: &[CleanupTargetKind],
+    keep_versions: u32,
+    _env: &CleanupScanEnv,
+) -> Result<Vec<CleanupItem>> {
+    if keep_versions > MAX_KEEP_VERSIONS {
+        return Err(StorageError::InvalidArgument(format!(
+            "--keep must be <= {MAX_KEEP_VERSIONS}"
+        )));
+    }
+    Ok(crate::platform::android::scan_android_cleanup_items(
+        targets,
+    ))
+}
+
 #[cfg(target_os = "linux")]
 pub fn default_cleanup_targets() -> Vec<CleanupTargetKind> {
     vec![
@@ -384,6 +400,16 @@ pub fn default_cleanup_targets() -> Vec<CleanupTargetKind> {
         CleanupTargetKind::AppCache,
         CleanupTargetKind::Updates,
         CleanupTargetKind::Review,
+    ]
+}
+
+#[cfg(target_os = "android")]
+pub fn default_cleanup_targets() -> Vec<CleanupTargetKind> {
+    vec![
+        CleanupTargetKind::Thumbnails,
+        CleanupTargetKind::EmptyDirs,
+        CleanupTargetKind::Trash,
+        CleanupTargetKind::Downloads,
     ]
 }
 
@@ -445,6 +471,13 @@ pub fn allowed_user_cleanup_roots(env: &CleanupScanEnv) -> Vec<PathBuf> {
 #[cfg(target_os = "windows")]
 pub fn allowed_user_cleanup_roots(env: &CleanupScanEnv) -> Vec<PathBuf> {
     crate::windows::windows_allowed_cleanup_roots(env)
+}
+
+#[cfg(target_os = "android")]
+pub fn allowed_user_cleanup_roots(_env: &CleanupScanEnv) -> Vec<PathBuf> {
+    crate::platform::android::android_allowed_cleanup_roots(Path::new(
+        crate::platform::android::PRIMARY_STORAGE_ROOT,
+    ))
 }
 
 pub fn clear_directory_contents_checked(

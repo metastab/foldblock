@@ -327,9 +327,101 @@ jobs:
             dist/Foldblock-*-x64.msi*
           if-no-files-found: error
 
+  build-android-apk:
+    name: Build Isolated Android GUI APK (arm64-v8a)
+    needs: verify
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018'
+
+      - name: Setup Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: crates/storage-gui/package-lock.json
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install frontend dependencies & build assets
+        working-directory: crates/storage-gui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build arm64 Android APK
+        working-directory: crates/storage-gui
+        run: |
+          chmod +x src-tauri/gen/android/gradlew
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_HOME="${SDK_DIR}"
+          export NDK_HOME="${SDK_DIR}/ndk/27.2.12479018"
+          npx tauri android build --apk --target aarch64 --ci
+
+      - name: Collect, sign (if unsigned), & hash Android APK
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          OUT_NAME="Foldblock-android-${VER}-arm64.apk"
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          mkdir -p dist
+          APK_SRC=$(find crates/storage-gui/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
+          if [ -z "${APK_SRC}" ]; then
+            echo "Android APK not found!" >&2
+            exit 1
+          fi
+          cp "${APK_SRC}" "dist/${OUT_NAME}"
+          if [[ "${APK_SRC}" == *unsigned*.apk ]]; then
+            KEYSTORE="${RUNNER_TEMP}/foldblock-sideload.keystore"
+            rm -f "${KEYSTORE}"
+            keytool -genkeypair -v -keystore "${KEYSTORE}" -alias foldblock \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android -dname "CN=Foldblock Sideload,O=Foldblock"
+            "${SDK_DIR}/build-tools/36.0.0/zipalign" -f -p 4 "dist/${OUT_NAME}" "dist/${OUT_NAME}.aligned"
+            "${SDK_DIR}/build-tools/36.0.0/apksigner" sign \
+              --ks "${KEYSTORE}" --ks-pass pass:android --key-pass pass:android \
+              --out "dist/${OUT_NAME}" "dist/${OUT_NAME}.aligned"
+            rm -f "dist/${OUT_NAME}.aligned" "${KEYSTORE}"
+          fi
+          (cd dist && sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256")
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: foldblock-android-apk
+          path: |
+            dist/Foldblock-android-*-arm64.apk
+            dist/Foldblock-android-*-arm64.apk.sha256
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-cli-tarball, build-gui-appimage, build-arch-pkg, build-windows-cli, build-windows-gui]
+    needs: [build-cli-tarball, build-gui-appimage, build-arch-pkg, build-windows-cli, build-windows-gui, build-android-apk]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     permissions:
@@ -345,7 +437,7 @@ jobs:
         run: |
           cd release-artifacts
           rm -f SHA256SUMS
-          for f in *.tar.gz *.AppImage *.pkg.tar.zst *.exe *.msi *.zip; do
+          for f in *.tar.gz *.AppImage *.pkg.tar.zst *.exe *.msi *.zip *.apk; do
             [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS
           done
           cat SHA256SUMS
@@ -360,6 +452,7 @@ jobs:
             release-artifacts/*.exe
             release-artifacts/*.msi
             release-artifacts/*.zip
+            release-artifacts/*.apk
             release-artifacts/SHA256SUMS
           body: |
             ## Foldblock Release `${{ github.ref_name }}`
@@ -371,7 +464,10 @@ jobs:
             - **Portable Linux AppImage:** `Foldblock-*-x86_64.AppImage` (cross-distro standalone desktop app with native Wayland/Hyprland `AppRun` and automatic `pkexec` / unprivileged fallbacks)
             - **Windows 10/11 Installers (x86_64):** `Foldblock-*-x64-setup.exe` (NSIS user installer) or `Foldblock-*-x64.msi` (WiX Windows Installer)
 
-            ### 2. CLI / TUI Only (Lightweight — Zero GUI / WebKitGTK Dependencies)
+            ### 2. Android (Isolated GUI APK — Sideload)
+            - **Android 11+ ARM64 APK:** `Foldblock-android-*-arm64.apk` (public shared-storage analyzer with `MANAGE_EXTERNAL_STORAGE`, honest partition-gap breakdown, no CLI/daemons, no root required)
+
+            ### 3. CLI / TUI Only (Lightweight — Zero GUI / WebKitGTK Dependencies)
             - **Arch / CachyOS headless package:** `foldblock-cli-*.pkg.tar.zst` (`pacman -U`, standalone CLI/TUI + daemons for headless hosts)
             - **Portable Linux tarball (`glibc >= 2.35`):** `foldblock-cli-*-linux-x86_64.tar.gz`
             - **Windows CLI / TUI archive (x86_64):** `foldblock-cli-*-windows-x86_64.zip` (`foldblock-cli.exe`, `foldblock-tui.exe`, `storagectl.exe`)

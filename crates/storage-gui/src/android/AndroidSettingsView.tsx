@@ -1,0 +1,225 @@
+import { ArrowUpRight, FolderLock, RefreshCw, ShieldAlert } from "lucide-react";
+import type { UpdateCheckResult } from "../api/types";
+import { THEME_MOOD_PRESETS, type ThemePreferences } from "../theme/m3Theme";
+
+interface AndroidSettingsViewProps {
+  prefs: ThemePreferences;
+  onUpdatePrefs: (next: ThemePreferences) => void;
+  updateStatus: UpdateCheckResult | null;
+  checkingUpdates: boolean;
+  onCheckForUpdates: () => void;
+  onOpenReleasePage: (url: string) => void;
+  onRequestAllFilesAccess: () => void;
+}
+
+export function AndroidSettingsView({
+  prefs,
+  onUpdatePrefs,
+  updateStatus,
+  checkingUpdates,
+  onCheckForUpdates,
+  onOpenReleasePage,
+  onRequestAllFilesAccess,
+}: AndroidSettingsViewProps) {
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-2 pb-6 space-y-4">
+      {/* Theme Section */}
+      <section
+        className="rounded-[24px] p-4 space-y-3"
+        style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
+      >
+        <h2 className="text-sm font-semibold">Theme &amp; Motion</h2>
+        <div className="grid grid-cols-4 gap-2">
+          {THEME_MOOD_PRESETS.map((preset) => {
+            const active = prefs.seedHex.toLowerCase() === preset.hex.toLowerCase();
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() =>
+                  onUpdatePrefs({
+                    ...prefs,
+                    mode: "custom",
+                    presetId: preset.id,
+                    seedHex: preset.hex,
+                  })
+                }
+                className="flex flex-col items-center gap-1.5 py-1.5 rounded-2xl cursor-pointer"
+                style={{
+                  backgroundColor: active
+                    ? "var(--md-sys-color-surface-container-high)"
+                    : "transparent",
+                }}
+              >
+                <span
+                  className="w-8 h-8 rounded-full"
+                  style={{
+                    backgroundColor: preset.hex,
+                    boxShadow: active
+                      ? "0 0 0 2px var(--md-sys-color-surface-container-low), 0 0 0 4px var(--md-sys-color-on-surface)"
+                      : "none",
+                  }}
+                />
+                <span className="text-[11px] font-medium">{preset.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            onUpdatePrefs({
+              ...prefs,
+              reducedMotionOverride: prefs.reducedMotionOverride === true ? null : true,
+            })
+          }
+          className="w-full h-11 px-3.5 rounded-2xl flex items-center justify-between text-xs font-medium cursor-pointer"
+          style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
+        >
+          <span>Reduce motion</span>
+          <span
+            className="px-2.5 py-0.5 rounded-full text-[11px]"
+            style={{
+              backgroundColor:
+                prefs.reducedMotionOverride === true
+                  ? "var(--md-sys-color-primary)"
+                  : "var(--md-sys-color-surface-container-highest)",
+              color:
+                prefs.reducedMotionOverride === true
+                  ? "var(--md-sys-color-on-primary)"
+                  : "var(--md-sys-color-on-surface-variant)",
+            }}
+          >
+            {prefs.reducedMotionOverride === true ? "On" : "Auto"}
+          </span>
+        </button>
+      </section>
+
+      {/* Update Check */}
+      <section
+        className="rounded-[24px] p-4 space-y-3"
+        style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">Updates</h2>
+            <p className="text-[11px]" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
+              Current version: v{updateStatus?.current_version ?? "0.4.0"}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={checkingUpdates}
+            onClick={onCheckForUpdates}
+            className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+            style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
+          >
+            <RefreshCw size={13} className={checkingUpdates ? "animate-spin" : ""} />
+            <span>Check</span>
+          </button>
+        </div>
+
+        {updateStatus?.update_available &&
+          updateStatus.latest_version &&
+          updateStatus.release_url && (
+            <button
+              type="button"
+              onClick={() => onOpenReleasePage(updateStatus.release_url!)}
+              className="w-full h-11 px-3.5 rounded-2xl flex items-center justify-between text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: "var(--md-sys-color-primary-container)",
+                color: "var(--md-sys-color-on-primary-container)",
+              }}
+            >
+              <span>Download Foldblock v{updateStatus.latest_version}</span>
+              <ArrowUpRight size={15} />
+            </button>
+          )}
+      </section>
+
+      {/* Storage Permission Shortcut */}
+      <section
+        className="rounded-[24px] p-4 flex items-center justify-between gap-3"
+        style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <FolderLock size={19} style={{ color: "var(--md-sys-color-primary)" }} className="shrink-0" />
+          <div className="min-w-0">
+            <div className="text-sm font-semibold">All files access</div>
+            <div className="text-[11px]" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
+              MANAGE_EXTERNAL_STORAGE (sideload APK)
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onRequestAllFilesAccess}
+          className="h-9 px-3 rounded-full text-xs font-medium cursor-pointer shrink-0"
+          style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
+        >
+          Manage
+        </button>
+      </section>
+
+      {/* Single Static Root & Restrictions Explanation Card */}
+      <section
+        className="rounded-[24px] p-4 space-y-2.5"
+        style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
+      >
+        <div className="flex items-center gap-2">
+          <ShieldAlert size={17} style={{ color: "var(--md-sys-color-tertiary)" }} />
+          <h2 className="text-sm font-semibold">What Android hides without root</h2>
+        </div>
+        <p
+          className="text-xs leading-relaxed"
+          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+        >
+          On non-rooted Android 11+ devices, the operating system strictly blocks unprivileged apps from inspecting:
+        </p>
+        <ul
+          className="text-xs space-y-1.5 list-disc pl-5 leading-relaxed"
+          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+        >
+          <li>
+            <strong>Other apps&apos; private data:</strong>{" "}
+            <code className="font-mono">Android/data</code>,{" "}
+            <code className="font-mono">Android/obb</code>, and{" "}
+            <code className="font-mono">/data/data</code>.
+          </li>
+          <li>
+            <strong>System &amp; vendor partitions:</strong>{" "}
+            <code className="font-mono">/system</code>,{" "}
+            <code className="font-mono">/vendor</code>,{" "}
+            <code className="font-mono">/proc</code>, and{" "}
+            <code className="font-mono">/sys</code>.
+          </li>
+          <li>
+            <strong>Raw block devices &amp; SMART telemetry:</strong> Kernel disk nodes and flash wear counters.
+          </li>
+        </ul>
+        <p
+          className="text-[11px] leading-relaxed pt-1"
+          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+        >
+          Foldblock hard-skips these folders to stay fast and shows the partition gap honestly on Overview and Analyzer.
+        </p>
+      </section>
+
+      {/* About */}
+      <section
+        className="rounded-[24px] p-4 space-y-1 text-xs"
+        style={{
+          backgroundColor: "var(--md-sys-color-surface-container-low)",
+          color: "var(--md-sys-color-on-surface-variant)",
+        }}
+      >
+        <div className="text-sm font-semibold" style={{ color: "var(--md-sys-color-on-surface)" }}>
+          About Foldblock
+        </div>
+        <p>Isolated Android v1 GUI build (pure shared-storage analyzer, no background daemons or CLI).</p>
+        <p className="text-[11px]">License: MIT OR Apache-2.0</p>
+      </section>
+    </div>
+  );
+}

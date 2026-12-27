@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_os = "android"))]
 use std::io::Write;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -9,8 +10,12 @@ use std::os::unix::process::CommandExt;
 use std::os::windows::fs::MetadataExt;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt as WinCommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+#[cfg(not(target_os = "android"))]
+use std::path::PathBuf;
+use std::process::Command;
+#[cfg(not(target_os = "android"))]
+use std::process::Stdio;
 
 use serde::Serialize;
 #[cfg(target_os = "linux")]
@@ -50,6 +55,7 @@ pub struct EntryMetadataDto {
     pub mime_type: Option<String>,
 }
 
+#[cfg(not(target_os = "android"))]
 fn find_bin_in_path(program: &str) -> Option<PathBuf> {
     if program.contains('/') || program.contains('\\') {
         let p = PathBuf::from(program);
@@ -127,6 +133,7 @@ pub fn detect_mime_type(path: &Path) -> String {
     if path.is_dir() {
         return "inode/directory".to_string();
     }
+    #[cfg(not(target_os = "android"))]
     if let Ok(out) = Command::new("xdg-mime")
         .args(["query", "filetype"])
         .arg(path)
@@ -252,6 +259,43 @@ pub fn read_entry_metadata(path: &Path) -> Result<EntryMetadataDto, String> {
         mtime_epoch,
         size_bytes,
         allocated_bytes,
+        mime_type,
+    })
+}
+
+#[cfg(target_os = "android")]
+pub fn read_entry_metadata(path: &Path) -> Result<EntryMetadataDto, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let lmeta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let is_symlink = lmeta.file_type().is_symlink();
+    let symlink_target = if is_symlink {
+        std::fs::read_link(path)
+            .ok()
+            .map(|t| t.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+
+    let mode = lmeta.permissions().mode();
+    let (permissions, mode_octal) = (
+        format!("{:04o}", mode & 0o7777),
+        format!("{:04o}", mode & 0o7777),
+    );
+    let mime_type = if is_symlink {
+        Some("inode/symlink".to_string())
+    } else {
+        Some(detect_mime_type(path))
+    };
+
+    Ok(EntryMetadataDto {
+        path: path.to_string_lossy().into_owned(),
+        permissions,
+        mode_octal,
+        is_symlink,
+        symlink_target,
+        mtime_epoch: u64::try_from(lmeta.mtime()).unwrap_or(0),
+        size_bytes: lmeta.len(),
+        allocated_bytes: lmeta.blocks().saturating_mul(512),
         mime_type,
     })
 }
@@ -663,6 +707,11 @@ fn spawn_detached(cmd: &mut Command) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch application: {e}"))
 }
 
+#[cfg(target_os = "android")]
+fn spawn_detached(_cmd: &mut Command) -> Result<(), String> {
+    Err("Launching desktop commands is not supported on Android.".to_string())
+}
+
 #[cfg(target_os = "linux")]
 pub fn open_path_with_desktop_app(
     path: &Path,
@@ -972,6 +1021,40 @@ pub fn copy_text_wayland(text: &str) -> Result<(), String> {
         return Err("Set-Clipboard returned non-zero status".to_string());
     }
     Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub fn list_open_with_apps_for_path(path: &Path) -> Result<OpenWithResponse, String> {
+    Ok(OpenWithResponse {
+        mime_type: detect_mime_type(path),
+        default_app_id: Some("android.intent.view".to_string()),
+        recommended: Vec::new(),
+        all_apps: Vec::new(),
+    })
+}
+
+#[cfg(target_os = "android")]
+pub fn open_path_with_desktop_app(
+    _path: &Path,
+    _desktop_id: &str,
+    _set_default: bool,
+) -> Result<(), String> {
+    Err("Use Android Open / Share action sheet on mobile.".to_string())
+}
+
+#[cfg(target_os = "android")]
+pub async fn reveal_path_in_file_manager(_path: &Path) -> Result<(), String> {
+    Err("File manager reveal is not supported on Android.".to_string())
+}
+
+#[cfg(target_os = "android")]
+pub fn open_terminal_at_path(_path: &Path) -> Result<(), String> {
+    Err("Terminal launcher is not supported on Android.".to_string())
+}
+
+#[cfg(target_os = "android")]
+pub fn copy_text_wayland(_text: &str) -> Result<(), String> {
+    Err("Use system clipboard on Android.".to_string())
 }
 
 #[cfg(test)]
