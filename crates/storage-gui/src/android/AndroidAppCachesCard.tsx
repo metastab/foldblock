@@ -1,5 +1,5 @@
 import { AppWindow, ChevronRight, ExternalLink, Search, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/tauri";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import {
@@ -11,6 +11,8 @@ import {
 type AppSortKey = "cache" | "data" | "total";
 
 interface AndroidAppCachesCardProps {
+  cachedData: AndroidAppCachesResponse | null;
+  onDataChange: (next: AndroidAppCachesResponse) => void;
   refreshSignal: number;
   onNotify: (kind: "success" | "error", text: string) => void;
   onRegisterBackHandler?: (fn: (() => boolean) | null) => void;
@@ -23,43 +25,81 @@ function appTotalBytes(app: AndroidAppCacheEntry): number {
 }
 
 export function AndroidAppCachesCard({
+  cachedData,
+  onDataChange,
   refreshSignal,
   onNotify,
   onRegisterBackHandler,
 }: AndroidAppCachesCardProps) {
-  const [data, setData] = useState<AndroidAppCachesResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(cachedData === null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [allApps, setAllApps] = useState<AndroidAppCacheEntry[] | null>(null);
   const [loadingAll, setLoadingAll] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<AppSortKey>("cache");
+  const lastRefreshSignalRef = useRef(refreshSignal);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadPreview = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.androidGetTopAppCaches(PREVIEW_LIMIT);
-      setData(res);
+      if (mountedRef.current) {
+        onDataChange(res);
+      }
     } catch {
-      setData({ apps: [], hasUsageStats: false, statsSupported: false, totalApps: 0 });
+      if (mountedRef.current) {
+        onDataChange({ apps: [], hasUsageStats: false, statsSupported: false, totalApps: 0 });
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [onDataChange]);
 
+  // Defer initial fetch past first paint and skip re-querying if cached data is already present.
   useEffect(() => {
-    void loadPreview();
-  }, [loadPreview, refreshSignal]);
+    const refreshRequested = refreshSignal !== lastRefreshSignalRef.current;
+    lastRefreshSignalRef.current = refreshSignal;
+    if (!refreshRequested && cachedData !== null) {
+      setLoading(false);
+      return;
+    }
 
+    let cancelled = false;
+    let timer: number | null = null;
+    const raf = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        if (!cancelled) {
+          void loadPreview();
+        }
+      }, 0);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [cachedData, loadPreview, refreshSignal]);
+
+  // Re-check Usage Access when returning from Android Settings (only if not granted yet).
   useEffect(() => {
     const onVis = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && !cachedData?.hasUsageStats) {
         void loadPreview();
       }
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, [loadPreview]);
+  }, [cachedData?.hasUsageStats, loadPreview]);
 
   useEffect(() => {
     if (!onRegisterBackHandler) return;
@@ -95,24 +135,24 @@ export function AndroidAppCachesCard({
     setLoadingAll(true);
     try {
       const res = await api.androidGetTopAppCaches(0);
+      if (!mountedRef.current) return;
       setAllApps(res.apps);
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              hasUsageStats: res.hasUsageStats,
-              statsSupported: res.statsSupported,
-              totalApps: res.totalApps,
-            }
-          : res,
-      );
+      onDataChange({
+        apps: cachedData?.apps.length ? cachedData.apps : res.apps.slice(0, PREVIEW_LIMIT),
+        hasUsageStats: res.hasUsageStats,
+        statsSupported: res.statsSupported,
+        totalApps: res.totalApps,
+      });
     } catch (err) {
       onNotify("error", `Could not load installed apps: ${String(err)}`);
     } finally {
-      setLoadingAll(false);
+      if (mountedRef.current) {
+        setLoadingAll(false);
+      }
     }
   };
 
+  const data = cachedData;
   const showSizes = Boolean(data?.hasUsageStats && data?.statsSupported);
 
   const filteredSheetApps = useMemo(() => {
@@ -163,6 +203,18 @@ export function AndroidAppCachesCard({
           </p>
         </div>
 
+        {loading && (
+          <div className="space-y-1.5" aria-busy="true" aria-label="Loading installed apps">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="h-12 rounded-2xl animate-pulse"
+                style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
+              />
+            ))}
+          </div>
+        )}
+
         {!loading && !data?.hasUsageStats && (
           <div className="space-y-2.5">
             <SquircleButton
@@ -186,7 +238,7 @@ export function AndroidAppCachesCard({
                     key={app.packageName}
                     type="button"
                     onClick={() => void handleOpenAppInfo(app.packageName)}
-                    className="w-full rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
+                    className="w-full rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99] transition-transform"
                     style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
                   >
                     <div className="min-w-0">
@@ -209,12 +261,6 @@ export function AndroidAppCachesCard({
                 ))}
               </div>
             )}
-          </div>
-        )}
-
-        {loading && (
-          <div className="py-3 text-xs text-center" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-            Loading installed apps...
           </div>
         )}
 
@@ -262,7 +308,7 @@ export function AndroidAppCachesCard({
                 <button
                   type="button"
                   onClick={() => void handleOpenAppInfo(app.packageName)}
-                  className="h-8 px-3 rounded-full text-[11px] font-medium cursor-pointer shrink-0"
+                  className="h-8 px-3 rounded-full text-[11px] font-medium cursor-pointer shrink-0 active:scale-95 transition-transform"
                   style={{
                     backgroundColor: "var(--md-sys-color-surface-container-highest)",
                     color: "var(--md-sys-color-on-surface)",
@@ -279,7 +325,7 @@ export function AndroidAppCachesCard({
           <button
             type="button"
             onClick={() => void handleOpenAllSheet()}
-            className="w-full h-9 rounded-full flex items-center justify-center gap-1 text-xs font-medium cursor-pointer"
+            className="w-full h-9 rounded-full flex items-center justify-center gap-1 text-xs font-medium cursor-pointer active:scale-[0.99] transition-transform"
             style={{
               backgroundColor: "var(--md-sys-color-surface-container-high)",
               color: "var(--md-sys-color-primary)",
@@ -429,7 +475,7 @@ export function AndroidAppCachesCard({
                     <button
                       type="button"
                       onClick={() => void handleOpenAppInfo(app.packageName)}
-                      className="h-8 px-3 rounded-full text-[11px] font-medium cursor-pointer shrink-0"
+                      className="h-8 px-3 rounded-full text-[11px] font-medium cursor-pointer shrink-0 active:scale-95 transition-transform"
                       style={{
                         backgroundColor: "var(--md-sys-color-surface-container-highest)",
                         color: "var(--md-sys-color-on-surface)",

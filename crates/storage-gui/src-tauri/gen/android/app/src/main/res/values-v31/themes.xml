@@ -1,0 +1,11 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Android 12+ Splash Screen using primary Foldblock logo on matching dark surface. -->
+    <style name="Theme.storage_gui" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/foldblock_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@color/foldblock_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/foldblock_bg</item>
+    </style>
+</resources>

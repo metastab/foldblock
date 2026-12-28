@@ -30,10 +30,23 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 @InvokeArg
 class PathArgs {
     lateinit var path: String
+}
+
+@InvokeArg
+class UrlArgs {
+    lateinit var url: String
+}
+
+@InvokeArg
+class ReleaseCheckArgs {
+    var currentVersion: String = "0.0.0"
 }
 
 @InvokeArg
@@ -55,6 +68,9 @@ class PackageArgs {
 class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
     private var webView: WebView? = null
     private var backCallback: OnBackPressedCallback? = null
+    private val ioExecutor = Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "foldblock-bridge-io").apply { isDaemon = true }
+    }
 
     override fun load(webView: WebView) {
         this.webView = webView
@@ -278,42 +294,49 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun notifyMediaDeleted(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(PathsArgs::class.java)
-            val cleanPaths = args.paths
-                .map { it.trim() }
-                .filter { it.startsWith("/storage/") || it.startsWith("/sdcard/") }
-                .distinct()
-
-            if (cleanPaths.isEmpty()) {
-                invoke.resolve(JSObject().apply { put("notified", 0) })
-                return
-            }
-
-            val resolver = activity.applicationContext.contentResolver
-            val filesUri = MediaStore.Files.getContentUri("external")
-            for (path in cleanPaths) {
-                try {
-                    resolver.delete(
-                        filesUri,
-                        "${MediaStore.MediaColumns.DATA} = ?",
-                        arrayOf(path)
-                    )
-                } catch (_: Exception) {
-                    // Best-effort MediaStore row removal; MediaScannerConnection still runs below.
-                }
-            }
-
-            MediaScannerConnection.scanFile(
-                activity.applicationContext,
-                cleanPaths.toTypedArray(),
-                null,
-                null
-            )
-
-            invoke.resolve(JSObject().apply { put("notified", cleanPaths.size) })
+        val args = try {
+            invoke.parseArgs(PathsArgs::class.java)
         } catch (ex: Exception) {
-            invoke.reject("MediaStore sync failed: ${ex.message}")
+            invoke.reject("Invalid arguments: ${ex.message}")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val cleanPaths = args.paths
+                    .map { it.trim() }
+                    .filter { it.startsWith("/storage/") || it.startsWith("/sdcard/") }
+                    .distinct()
+
+                if (cleanPaths.isEmpty()) {
+                    invoke.resolve(JSObject().apply { put("notified", 0) })
+                    return@execute
+                }
+
+                val resolver = activity.applicationContext.contentResolver
+                val filesUri = MediaStore.Files.getContentUri("external")
+                for (path in cleanPaths) {
+                    try {
+                        resolver.delete(
+                            filesUri,
+                            "${MediaStore.MediaColumns.DATA} = ?",
+                            arrayOf(path)
+                        )
+                    } catch (_: Exception) {
+                        // Best-effort MediaStore row removal; MediaScannerConnection still runs below.
+                    }
+                }
+
+                MediaScannerConnection.scanFile(
+                    activity.applicationContext,
+                    cleanPaths.toTypedArray(),
+                    null,
+                    null
+                )
+
+                invoke.resolve(JSObject().apply { put("notified", cleanPaths.size) })
+            } catch (ex: Exception) {
+                invoke.reject("MediaStore sync failed: ${ex.message}")
+            }
         }
     }
 
@@ -356,43 +379,50 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun inspectApks(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(PathsArgs::class.java)
-            val pm = activity.packageManager
-            val items = JSArray()
-
-            for (rawPath in args.paths) {
-                val file = File(rawPath)
-                if (!file.isFile) continue
-                val archive = getArchivePkgInfo(pm, rawPath) ?: continue
-                val pkgName = archive.packageName ?: continue
-                val apkVer = getPkgVersionCode(archive)
-                val installed = getInstalledPkgInfo(pm, pkgName)
-
-                val obj = JSObject().apply {
-                    put("path", rawPath)
-                    put("packageName", pkgName)
-                    put("versionCode", apkVer)
-                    if (installed != null) {
-                        val instVer = getPkgVersionCode(installed)
-                        put("installedVersionCode", instVer)
-                        val status = when {
-                            apkVer == instVer -> "already_installed"
-                            apkVer < instVer -> "older_version"
-                            else -> "newer_version"
-                        }
-                        put("status", status)
-                    } else {
-                        put("installedVersionCode", null)
-                        put("status", "not_installed")
-                    }
-                }
-                items.put(obj)
-            }
-
-            invoke.resolve(JSObject().apply { put("items", items) })
+        val args = try {
+            invoke.parseArgs(PathsArgs::class.java)
         } catch (ex: Exception) {
-            invoke.reject("APK inspection failed: ${ex.message}")
+            invoke.reject("Invalid arguments: ${ex.message}")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val pm = activity.packageManager
+                val items = JSArray()
+
+                for (rawPath in args.paths) {
+                    val file = File(rawPath)
+                    if (!file.isFile) continue
+                    val archive = getArchivePkgInfo(pm, rawPath) ?: continue
+                    val pkgName = archive.packageName ?: continue
+                    val apkVer = getPkgVersionCode(archive)
+                    val installed = getInstalledPkgInfo(pm, pkgName)
+
+                    val obj = JSObject().apply {
+                        put("path", rawPath)
+                        put("packageName", pkgName)
+                        put("versionCode", apkVer)
+                        if (installed != null) {
+                            val instVer = getPkgVersionCode(installed)
+                            put("installedVersionCode", instVer)
+                            val status = when {
+                                apkVer == instVer -> "already_installed"
+                                apkVer < instVer -> "older_version"
+                                else -> "newer_version"
+                            }
+                            put("status", status)
+                        } else {
+                            put("installedVersionCode", null)
+                            put("status", "not_installed")
+                        }
+                    }
+                    items.put(obj)
+                }
+
+                invoke.resolve(JSObject().apply { put("items", items) })
+            } catch (ex: Exception) {
+                invoke.reject("APK inspection failed: ${ex.message}")
+            }
         }
     }
 
@@ -490,98 +520,157 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun getTopAppCaches(invoke: Invoke) {
-        try {
-            val args = try {
-                invoke.parseArgs(LimitArgs::class.java)
-            } catch (_: Exception) {
-                LimitArgs()
-            }
-            val limit = args.limit
-            val pm = activity.packageManager
-            val hasUsage = checkUsageStatsGranted()
-            val canQueryStats = hasUsage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            val statsManager = if (canQueryStats) {
-                activity.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
-            } else {
-                null
-            }
-            val userHandle = Process.myUserHandle()
-            val launchables = queryLaunchableApps(pm)
+        val args = try {
+            invoke.parseArgs(LimitArgs::class.java)
+        } catch (_: Exception) {
+            LimitArgs()
+        }
+        val limit = args.limit
+        ioExecutor.execute {
+            try {
+                val pm = activity.packageManager
+                val hasUsage = checkUsageStatsGranted()
+                val canQueryStats = hasUsage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                val statsManager = if (canQueryStats) {
+                    activity.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+                } else {
+                    null
+                }
+                val userHandle = Process.myUserHandle()
+                val launchables = queryLaunchableApps(pm)
 
-            val entries = mutableListOf<AppCacheEntry>()
-            var anyStatSucceeded = false
+                val entries = mutableListOf<AppCacheEntry>()
+                var anyStatSucceeded = false
 
-            for ((pkg, label) in launchables) {
-                var cacheBytes = 0L
-                var dataBytes = 0L
-                var appBytes = 0L
-                if (statsManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    try {
-                        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
-                        } else {
-                            @Suppress("DEPRECATION")
-                            pm.getApplicationInfo(pkg, 0)
+                for ((pkg, label) in launchables) {
+                    var cacheBytes = 0L
+                    var dataBytes = 0L
+                    var appBytes = 0L
+                    if (statsManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try {
+                            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+                            } else {
+                                @Suppress("DEPRECATION")
+                                pm.getApplicationInfo(pkg, 0)
+                            }
+                            val stats = statsManager.queryStatsForPackage(
+                                appInfo.storageUuid,
+                                pkg,
+                                userHandle
+                            )
+                            cacheBytes = stats.cacheBytes.coerceAtLeast(0L)
+                            dataBytes = stats.dataBytes.coerceAtLeast(0L)
+                            appBytes = stats.appBytes.coerceAtLeast(0L)
+                            anyStatSucceeded = true
+                        } catch (_: Exception) {
+                            // Skip individual OEM-restricted packages without failing the full list.
                         }
-                        val stats = statsManager.queryStatsForPackage(
-                            appInfo.storageUuid,
-                            pkg,
-                            userHandle
+                    }
+                    entries.add(
+                        AppCacheEntry(
+                            packageName = pkg,
+                            appName = label,
+                            cacheBytes = cacheBytes,
+                            dataBytes = dataBytes,
+                            appBytes = appBytes
                         )
-                        cacheBytes = stats.cacheBytes.coerceAtLeast(0L)
-                        dataBytes = stats.dataBytes.coerceAtLeast(0L)
-                        appBytes = stats.appBytes.coerceAtLeast(0L)
-                        anyStatSucceeded = true
-                    } catch (_: Exception) {
-                        // Skip individual OEM-restricted packages without failing the full list.
-                    }
-                }
-                entries.add(
-                    AppCacheEntry(
-                        packageName = pkg,
-                        appName = label,
-                        cacheBytes = cacheBytes,
-                        dataBytes = dataBytes,
-                        appBytes = appBytes
                     )
-                )
-            }
+                }
 
-            val statsSupported = canQueryStats && (anyStatSucceeded || launchables.isEmpty())
-            val sorted = if (statsSupported) {
-                entries.sortedWith(
-                    compareByDescending<AppCacheEntry> { it.cacheBytes }
-                        .thenByDescending { it.dataBytes }
-                        .thenBy { it.appName.lowercase() }
-                )
-            } else {
-                entries.sortedBy { it.appName.lowercase() }
-            }
+                val statsSupported = canQueryStats && (anyStatSucceeded || launchables.isEmpty())
+                val sorted = if (statsSupported) {
+                    entries.sortedWith(
+                        compareByDescending<AppCacheEntry> { it.cacheBytes }
+                            .thenByDescending { it.dataBytes }
+                            .thenBy { it.appName.lowercase() }
+                    )
+                } else {
+                    entries.sortedBy { it.appName.lowercase() }
+                }
 
-            val sliced = if (limit > 0) sorted.take(limit) else sorted
-            val arr = JSArray()
-            for (item in sliced) {
-                arr.put(
+                val sliced = if (limit > 0) sorted.take(limit) else sorted
+                val arr = JSArray()
+                for (item in sliced) {
+                    arr.put(
+                        JSObject().apply {
+                            put("packageName", item.packageName)
+                            put("appName", item.appName)
+                            put("cacheBytes", item.cacheBytes)
+                            put("dataBytes", item.dataBytes)
+                            put("appBytes", item.appBytes)
+                        }
+                    )
+                }
+
+                invoke.resolve(
                     JSObject().apply {
-                        put("packageName", item.packageName)
-                        put("appName", item.appName)
-                        put("cacheBytes", item.cacheBytes)
-                        put("dataBytes", item.dataBytes)
-                        put("appBytes", item.appBytes)
+                        put("apps", arr)
+                        put("hasUsageStats", hasUsage)
+                        put("statsSupported", statsSupported)
+                        put("totalApps", entries.size)
                     }
                 )
+            } catch (ex: Exception) {
+                invoke.reject("Failed to query app caches: ${ex.message}")
             }
+        }
+    }
 
-            invoke.resolve(
-                JSObject().apply {
-                    put("apps", arr)
-                    put("hasUsageStats", hasUsage)
-                    put("statsSupported", statsSupported)
-                    put("totalApps", entries.size)
+    @Command
+    fun fetchLatestReleaseJson(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(ReleaseCheckArgs::class.java)
+        } catch (_: Exception) {
+            ReleaseCheckArgs()
+        }
+        ioExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("https://api.github.com/repos/metastab/foldblock/releases/latest")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "foldblock/${args.currentVersion}")
                 }
-            )
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    invoke.reject("GitHub API returned HTTP $code")
+                    return@execute
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                if (body.isBlank()) {
+                    invoke.reject("Empty response from GitHub Releases API")
+                    return@execute
+                }
+                invoke.resolve(JSObject().apply { put("json", body) })
+            } catch (ex: Exception) {
+                invoke.reject("Offline or network error: ${ex.message ?: ex.javaClass.simpleName}")
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    @Command
+    fun openExternalUrl(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(UrlArgs::class.java)
+            val url = args.url.trim()
+            if (!url.startsWith("https://github.com/metastab/foldblock/releases/")) {
+                invoke.reject("Blocked unexpected release URL.")
+                return
+            }
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+            invoke.resolve()
         } catch (ex: Exception) {
-            invoke.reject("Failed to query app caches: ${ex.message}")
+            invoke.reject("Unable to open release page: ${ex.message}")
         }
     }
 

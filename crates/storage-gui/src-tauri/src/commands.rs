@@ -2465,22 +2465,41 @@ pub async fn copy_text(text: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn get_cached_update_status(
+    app: AppHandle,
 ) -> Result<storage_core::update_check::UpdateCheckResult, String> {
-    tokio::task::spawn_blocking(|| {
+    let android_cache: Option<PathBuf> = {
+        #[cfg(target_os = "android")]
+        {
+            use tauri::Manager;
+            app.path()
+                .app_cache_dir()
+                .ok()
+                .map(|d| d.join("update_check.json"))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = &app;
+            None
+        }
+    };
+    tokio::task::spawn_blocking(move || {
         let cur = storage_core::update_check::current_package_version();
         if storage_core::update_check::is_update_check_disabled() {
             return storage_core::update_check::disabled_result(cur);
         }
-        storage_core::update_check::read_cached_update_check().unwrap_or_else(|| {
-            storage_core::update_check::UpdateCheckResult {
-                current_version: cur.to_string(),
-                latest_version: None,
-                release_url: None,
-                update_available: false,
-                checked_at_unix: 0,
-                source: storage_core::update_check::UpdateCheckStatus::UpToDate,
-                message: None,
-            }
+        let cached = if let Some(ref p) = android_cache {
+            storage_core::update_check::read_cached_update_check_from(p, cur)
+        } else {
+            storage_core::update_check::read_cached_update_check()
+        };
+        cached.unwrap_or_else(|| storage_core::update_check::UpdateCheckResult {
+            current_version: cur.to_string(),
+            latest_version: None,
+            release_url: None,
+            update_available: false,
+            checked_at_unix: 0,
+            source: storage_core::update_check::UpdateCheckStatus::UpToDate,
+            message: None,
         })
     })
     .await
@@ -2489,17 +2508,50 @@ pub async fn get_cached_update_status(
 
 #[tauri::command]
 pub async fn check_for_updates(
+    app: AppHandle,
     force: bool,
 ) -> Result<storage_core::update_check::UpdateCheckResult, String> {
-    tokio::task::spawn_blocking(move || storage_core::update_check::check_for_updates(force))
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let cache_path = app
+            .path()
+            .app_cache_dir()
+            .ok()
+            .map(|d| d.join("update_check.json"));
+        let app_clone = app.clone();
+        tokio::task::spawn_blocking(move || {
+            storage_core::update_check::check_for_updates_with(
+                force,
+                storage_core::update_check::current_package_version(),
+                storage_core::model::now_epoch_secs(),
+                storage_core::update_check::is_update_check_disabled(),
+                cache_path.as_deref(),
+                |ver| crate::android_plugin::fetch_latest_release_json(&app_clone, ver),
+            )
+        })
         .await
         .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        tokio::task::spawn_blocking(move || storage_core::update_check::check_for_updates(force))
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
 pub async fn open_release_page(app: AppHandle, url: String) -> Result<(), String> {
     if !storage_core::update_check::is_valid_release_url(&url) {
         return Err(format!("Blocked invalid release URL `{url}`"));
+    }
+    #[cfg(target_os = "android")]
+    {
+        if crate::android_plugin::open_external_url(&app, &url).is_ok() {
+            return Ok(());
+        }
     }
     use tauri_plugin_opener::OpenerExt;
     app.opener()
@@ -2888,7 +2940,11 @@ pub async fn android_get_top_app_caches(
 ) -> Result<AndroidAppCachesDto, String> {
     #[cfg(target_os = "android")]
     {
-        let res = crate::android_plugin::get_top_app_caches(&app, limit)?;
+        let res = tokio::task::spawn_blocking(move || {
+            crate::android_plugin::get_top_app_caches(&app, limit)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         Ok(AndroidAppCachesDto {
             apps: res
                 .apps

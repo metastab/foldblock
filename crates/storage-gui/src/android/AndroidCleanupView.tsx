@@ -7,25 +7,28 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/tauri";
 import { ConfirmModal } from "../components/common/UiPrimitives";
 import { MorphingLoader } from "../components/m3/MorphingLoader";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import { AndroidAppCachesCard } from "./AndroidAppCachesCard";
+import type { AndroidCleanupCache } from "./AndroidAppShell";
 import { AndroidDuplicatesSection } from "./AndroidDuplicatesSection";
 import {
   ANDROID_PRIMARY_ROOT,
-  type AndroidDuplicateReport,
+  type AndroidAppCachesResponse,
   type AndroidJunkCategory,
-  type AndroidJunkReport,
   formatBytesDecimalOrIec,
   formatCalmDeleteError,
 } from "./androidHelpers";
 
 const DEFAULT_DUP_MIN_BYTES = 50 * 1024;
+const CATEGORY_PAGE_SIZE = 50;
 
 interface AndroidCleanupViewProps {
+  cache: AndroidCleanupCache;
+  onUpdateCache: Dispatch<SetStateAction<AndroidCleanupCache>>;
   onCountChange: (count: number) => void;
   onNotify: (kind: "success" | "error", text: string) => void;
   onRegisterBackHandler?: (fn: (() => boolean) | null) => void;
@@ -39,50 +42,91 @@ function shortPath(fullPath: string): string {
 }
 
 export function AndroidCleanupView({
+  cache,
+  onUpdateCache,
   onCountChange,
   onNotify,
   onRegisterBackHandler,
 }: AndroidCleanupViewProps) {
-  const [junkReport, setJunkReport] = useState<AndroidJunkReport | null>(null);
-  const [loadingJunk, setLoadingJunk] = useState(true);
-  const [selectedJunkPaths, setSelectedJunkPaths] = useState<Set<string>>(new Set());
-  const [expandedCats, setExpandedCats] = useState<Set<string>>(new Set());
+  const { junkReport, dupReport, appCaches, selectedJunkPaths, selectedDupPaths, keepByHash } =
+    cache;
 
-  const [dupReport, setDupReport] = useState<AndroidDuplicateReport | null>(null);
+  const [loadingJunk, setLoadingJunk] = useState(junkReport === null);
+  const [expandedCats, setExpandedCats] = useState<Set<string>>(new Set());
+  const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
+
   const [scanningDups, setScanningDups] = useState(false);
   const [dupMinSize, setDupMinSize] = useState<number>(DEFAULT_DUP_MIN_BYTES);
-  const [selectedDupPaths, setSelectedDupPaths] = useState<Set<string>>(new Set());
-  const [keepByHash, setKeepByHash] = useState<Record<string, string>>({});
 
   const [appCachesRefresh, setAppCachesRefresh] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [executing, setExecuting] = useState(false);
-
-  const scanJunk = useCallback(async () => {
-    setLoadingJunk(true);
-    try {
-      const next = await api.androidScanJunk();
-      setJunkReport(next);
-      // Pre-select strictly safe default categories; review-only items start unchecked.
-      const defaults = new Set<string>();
-      for (const cat of next.categories) {
-        if (cat.defaultSelected) {
-          for (const item of cat.items) {
-            defaults.add(item.path);
-          }
-        }
-      }
-      setSelectedJunkPaths(defaults);
-    } catch (err) {
-      onNotify("error", `Cleanup scan failed: ${String(err)}`);
-    } finally {
-      setLoadingJunk(false);
-    }
-  }, [onNotify]);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    void scanJunk();
-  }, [scanJunk]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const scanJunk = useCallback(
+    async (withMinFeedback = false) => {
+      setLoadingJunk(true);
+      try {
+        const minWait = withMinFeedback
+          ? new Promise<void>((resolve) => window.setTimeout(resolve, 450))
+          : Promise.resolve();
+        const [next] = await Promise.all([api.androidScanJunk(), minWait]);
+        if (!mountedRef.current) return;
+        const defaults = new Set<string>();
+        for (const cat of next.categories) {
+          if (cat.defaultSelected) {
+            for (const item of cat.items) {
+              defaults.add(item.path);
+            }
+          }
+        }
+        onUpdateCache((prev) => ({
+          ...prev,
+          junkReport: next,
+          selectedJunkPaths: defaults,
+        }));
+      } catch (err) {
+        if (mountedRef.current) {
+          onNotify("error", `Cleanup scan failed: ${String(err)}`);
+        }
+      } finally {
+        if (mountedRef.current) {
+          setLoadingJunk(false);
+        }
+      }
+    },
+    [onNotify, onUpdateCache],
+  );
+
+  // Render Cleanup tab shell immediately (0ms), deferring initial scan past first paint.
+  // Skip re-scanning when switching back to Cleanup with cached results already present.
+  useEffect(() => {
+    if (junkReport !== null) {
+      setLoadingJunk(false);
+      return;
+    }
+    let cancelled = false;
+    let timer: number | null = null;
+    const raf = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        if (!cancelled) {
+          void scanJunk(false);
+        }
+      }, 0);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [junkReport, scanJunk]);
 
   // Update Cleanup bottom-nav badge with total actionable junk + duplicate copies.
   useEffect(() => {
@@ -109,15 +153,23 @@ export function AndroidCleanupView({
   }, []);
 
   const handleRefreshAll = useCallback(() => {
-    void scanJunk();
+    if (loadingJunk || executing) return;
+    void scanJunk(true);
     setAppCachesRefresh((n) => n + 1);
-  }, [scanJunk]);
+  }, [executing, loadingJunk, scanJunk]);
+
+  const handleAppCachesChange = useCallback(
+    (next: AndroidAppCachesResponse) => {
+      onUpdateCache((prev) => ({ ...prev, appCaches: next }));
+    },
+    [onUpdateCache],
+  );
 
   const handleScanDuplicates = useCallback(async () => {
     setScanningDups(true);
     try {
       const next = await api.androidScanDuplicates(dupMinSize);
-      setDupReport(next);
+      if (!mountedRef.current) return;
       const nextKeep: Record<string, string> = {};
       const nextSelected = new Set<string>();
       for (const group of next.groups) {
@@ -132,14 +184,22 @@ export function AndroidCleanupView({
           }
         }
       }
-      setKeepByHash(nextKeep);
-      setSelectedDupPaths(nextSelected);
+      onUpdateCache((prev) => ({
+        ...prev,
+        dupReport: next,
+        keepByHash: nextKeep,
+        selectedDupPaths: nextSelected,
+      }));
     } catch (err) {
-      onNotify("error", `Duplicate scan failed: ${String(err)}`);
+      if (mountedRef.current) {
+        onNotify("error", `Duplicate scan failed: ${String(err)}`);
+      }
     } finally {
-      setScanningDups(false);
+      if (mountedRef.current) {
+        setScanningDups(false);
+      }
     }
-  }, [dupMinSize, onNotify]);
+  }, [dupMinSize, onNotify, onUpdateCache]);
 
   const handleCancelDuplicates = useCallback(() => {
     void api.androidCancelCleanupScan();
@@ -148,54 +208,63 @@ export function AndroidCleanupView({
   const toggleCategoryExpand = (catId: string) => {
     setExpandedCats((prev) => {
       const next = new Set(prev);
-      if (next.has(catId)) next.delete(catId);
-      else next.add(catId);
+      if (next.has(catId)) {
+        next.delete(catId);
+      } else {
+        next.add(catId);
+        setVisibleLimits((lims) =>
+          lims[catId] ? lims : { ...lims, [catId]: CATEGORY_PAGE_SIZE },
+        );
+      }
       return next;
     });
   };
 
   const toggleCategorySelection = (cat: AndroidJunkCategory) => {
-    setSelectedJunkPaths((prev) => {
-      const next = new Set(prev);
-      const allSelected = cat.items.every((i) => prev.has(i.path));
+    onUpdateCache((prev) => {
+      const next = new Set(prev.selectedJunkPaths);
+      const allSelected = cat.items.every((i) => prev.selectedJunkPaths.has(i.path));
       for (const item of cat.items) {
         if (allSelected) next.delete(item.path);
         else next.add(item.path);
       }
-      return next;
+      return { ...prev, selectedJunkPaths: next };
     });
   };
 
   const toggleJunkItem = (path: string) => {
-    setSelectedJunkPaths((prev) => {
-      const next = new Set(prev);
+    onUpdateCache((prev) => {
+      const next = new Set(prev.selectedJunkPaths);
       if (next.has(path)) next.delete(path);
       else next.add(path);
-      return next;
+      return { ...prev, selectedJunkPaths: next };
     });
   };
 
   const handleSelectKeep = (hash: string, newKeepPath: string) => {
-    const group = dupReport?.groups.find((g) => g.hash === hash);
-    if (!group) return;
-    const prevKeepPath = keepByHash[hash];
-    setKeepByHash((prev) => ({ ...prev, [hash]: newKeepPath }));
-    setSelectedDupPaths((prev) => {
-      const next = new Set(prev);
-      next.delete(newKeepPath);
+    onUpdateCache((prev) => {
+      const group = prev.dupReport?.groups.find((g) => g.hash === hash);
+      if (!group) return prev;
+      const prevKeepPath = prev.keepByHash[hash];
+      const nextSelected = new Set(prev.selectedDupPaths);
+      nextSelected.delete(newKeepPath);
       if (prevKeepPath && prevKeepPath !== newKeepPath) {
-        next.add(prevKeepPath);
+        nextSelected.add(prevKeepPath);
       }
-      return next;
+      return {
+        ...prev,
+        keepByHash: { ...prev.keepByHash, [hash]: newKeepPath },
+        selectedDupPaths: nextSelected,
+      };
     });
   };
 
   const toggleDupPath = (path: string) => {
-    setSelectedDupPaths((prev) => {
-      const next = new Set(prev);
+    onUpdateCache((prev) => {
+      const next = new Set(prev.selectedDupPaths);
       if (next.has(path)) next.delete(path);
       else next.add(path);
-      return next;
+      return { ...prev, selectedDupPaths: next };
     });
   };
 
@@ -229,7 +298,6 @@ export function AndroidCleanupView({
         selectedSummary.paths.filter((p) => !res.failures.some((f) => f.path === p)),
       );
 
-      // Update cached duplicate report in-place so deleted copies vanish immediately.
       if (dupReport && res.deletedCount > 0) {
         const nextGroups = dupReport.groups
           .map((g) => {
@@ -243,17 +311,22 @@ export function AndroidCleanupView({
           })
           .filter((g): g is NonNullable<typeof g> => g !== null);
 
-        setDupReport({
-          ...dupReport,
-          groups: nextGroups,
-          duplicateGroupCount: nextGroups.length,
-          duplicateFileCount: nextGroups.reduce((s, g) => s + g.files.length, 0),
-          totalReclaimableBytes: nextGroups.reduce((s, g) => s + g.reclaimableBytes, 0),
-        });
-        setSelectedDupPaths((prev) => {
-          const next = new Set(prev);
-          for (const p of deletedSet) next.delete(p);
-          return next;
+        onUpdateCache((prev) => {
+          const nextDupSel = new Set(prev.selectedDupPaths);
+          for (const p of deletedSet) nextDupSel.delete(p);
+          return {
+            ...prev,
+            dupReport: prev.dupReport
+              ? {
+                  ...prev.dupReport,
+                  groups: nextGroups,
+                  duplicateGroupCount: nextGroups.length,
+                  duplicateFileCount: nextGroups.reduce((s, g) => s + g.files.length, 0),
+                  totalReclaimableBytes: nextGroups.reduce((s, g) => s + g.reclaimableBytes, 0),
+                }
+              : null,
+            selectedDupPaths: nextDupSel,
+          };
         });
       }
 
@@ -268,11 +341,13 @@ export function AndroidCleanupView({
         onNotify("error", res.failures[0].reason || "No items could be removed.");
       }
 
-      void scanJunk();
+      void scanJunk(false);
     } catch (err) {
       onNotify("error", formatCalmDeleteError(err));
     } finally {
-      setExecuting(false);
+      if (mountedRef.current) {
+        setExecuting(false);
+      }
     }
   };
 
@@ -295,7 +370,7 @@ export function AndroidCleanupView({
           type="button"
           onClick={handleRefreshAll}
           disabled={loadingJunk || executing}
-          className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0 disabled:opacity-60"
+          className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0 active:scale-95 transition-transform disabled:opacity-70"
           style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
         >
           <RefreshCw size={13} className={loadingJunk ? "animate-spin" : ""} />
@@ -307,17 +382,29 @@ export function AndroidCleanupView({
         {/* Pass 1: Public Storage Junk */}
         <section className="space-y-2.5">
           {loadingJunk ? (
-            <div
-              className="rounded-[26px] py-10 flex flex-col items-center gap-3"
-              style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
-            >
-              <MorphingLoader size={40} label="Scanning public junk" />
-              <span
-                className="text-xs"
-                style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+            <div className="space-y-2.5" aria-busy="true" aria-label="Scanning public junk">
+              <div
+                className="rounded-[24px] p-4 flex items-center gap-3"
+                style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
               >
-                Checking thumbnails, trash, logs, old backups &amp; empty folders...
-              </span>
+                <MorphingLoader size={34} label="Scanning public junk" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold">Scanning public storage...</div>
+                  <div
+                    className="text-[11px]"
+                    style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                  >
+                    Checking thumbnails, trash, logs, old backups &amp; empty folders
+                  </div>
+                </div>
+              </div>
+              {[0, 1, 2].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-16 rounded-[22px] animate-pulse"
+                  style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
+                />
+              ))}
             </div>
           ) : junkCategories.length === 0 ? (
             <div
@@ -345,6 +432,9 @@ export function AndroidCleanupView({
               const allSelected = selectedCount === cat.items.length && cat.items.length > 0;
               const someSelected = selectedCount > 0 && !allSelected;
               const expanded = expandedCats.has(cat.id);
+              const visibleLimit = visibleLimits[cat.id] ?? CATEGORY_PAGE_SIZE;
+              const visibleItems = expanded ? cat.items.slice(0, visibleLimit) : [];
+              const remaining = Math.max(0, cat.items.length - visibleItems.length);
 
               return (
                 <div
@@ -426,10 +516,10 @@ export function AndroidCleanupView({
 
                   {expanded && (
                     <div
-                      className="px-3.5 pb-3 pt-2 space-y-1.5 max-h-64 overflow-y-auto"
+                      className="px-3.5 pb-3 pt-2 space-y-1.5 max-h-72 overflow-y-auto"
                       style={{ borderTop: "1px solid var(--md-sys-color-outline-variant)" }}
                     >
-                      {cat.items.map((item) => {
+                      {visibleItems.map((item) => {
                         const checked = selectedJunkPaths.has(item.path);
                         return (
                           <button
@@ -492,6 +582,25 @@ export function AndroidCleanupView({
                           </button>
                         );
                       })}
+
+                      {remaining > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleLimits((prev) => ({
+                              ...prev,
+                              [cat.id]: (prev[cat.id] ?? CATEGORY_PAGE_SIZE) + CATEGORY_PAGE_SIZE,
+                            }))
+                          }
+                          className="w-full h-8 rounded-full text-[11px] font-medium cursor-pointer"
+                          style={{
+                            backgroundColor: "var(--md-sys-color-surface-container-low)",
+                            color: "var(--md-sys-color-primary)",
+                          }}
+                        >
+                          Show {Math.min(CATEGORY_PAGE_SIZE, remaining)} more ({remaining} remaining)
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -516,6 +625,8 @@ export function AndroidCleanupView({
 
         {/* Read-Only App Caches Card (directly inside Cleanup — no new bottom-nav tab) */}
         <AndroidAppCachesCard
+          cachedData={appCaches}
+          onDataChange={handleAppCachesChange}
           refreshSignal={appCachesRefresh}
           onNotify={onNotify}
           onRegisterBackHandler={onRegisterBackHandler}

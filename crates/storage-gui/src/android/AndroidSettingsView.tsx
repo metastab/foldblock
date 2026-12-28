@@ -102,39 +102,74 @@ export function AndroidSettingsView({
         style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
       >
         <div className="flex items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold">Updates</h2>
             <p className="text-[11px]" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-              Current version: v{updateStatus?.current_version ?? "0.4.3"}
+              Current version: v{updateStatus?.current_version ?? "0.4.5"}
             </p>
           </div>
           <button
             type="button"
             disabled={checkingUpdates}
             onClick={onCheckForUpdates}
-            className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+            className="h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0 active:scale-95 transition-transform disabled:opacity-70"
             style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
           >
             <RefreshCw size={13} className={checkingUpdates ? "animate-spin" : ""} />
-            <span>Check</span>
+            <span>{checkingUpdates ? "Checking..." : "Check for updates"}</span>
           </button>
         </div>
 
-        {updateStatus?.update_available &&
+        {!checkingUpdates &&
+          updateStatus?.update_available &&
           updateStatus.latest_version &&
           updateStatus.release_url && (
             <button
               type="button"
               onClick={() => onOpenReleasePage(updateStatus.release_url!)}
-              className="w-full h-11 px-3.5 rounded-2xl flex items-center justify-between text-xs font-semibold cursor-pointer"
+              className="w-full h-11 px-3.5 rounded-2xl flex items-center justify-between text-xs font-semibold cursor-pointer active:scale-[0.99] transition-transform"
               style={{
                 backgroundColor: "var(--md-sys-color-primary-container)",
                 color: "var(--md-sys-color-on-primary-container)",
               }}
             >
-              <span>Download Foldblock v{updateStatus.latest_version}</span>
+              <span>Update v{updateStatus.latest_version} available</span>
               <ArrowUpRight size={15} />
             </button>
+          )}
+
+        {!checkingUpdates &&
+          updateStatus &&
+          !updateStatus.update_available &&
+          updateStatus.checked_at_unix > 0 && (
+            <div
+              role="status"
+              className="rounded-2xl px-3 py-2 text-[11.5px] font-medium flex items-center gap-2"
+              style={{
+                backgroundColor: "var(--md-sys-color-surface-container-high)",
+                color:
+                  updateStatus.source === "offline"
+                    ? "var(--md-sys-color-warning)"
+                    : "var(--md-sys-color-success)",
+              }}
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{
+                  backgroundColor:
+                    updateStatus.source === "offline"
+                      ? "var(--md-sys-color-warning)"
+                      : "var(--md-sys-color-success)",
+                }}
+              />
+              <span>
+                {updateStatus.source === "offline"
+                  ? "Couldn't check for updates (offline)"
+                  : updateStatus.source === "disabled"
+                    ? "Update checks disabled"
+                    : `Up to date (v${updateStatus.current_version})`}
+              </span>
+            </div>
           )}
       </section>
 

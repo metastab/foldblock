@@ -10,7 +10,22 @@ import { AndroidCleanupView } from "./AndroidCleanupView";
 import { AndroidOverviewView } from "./AndroidOverviewView";
 import { AndroidPermissionGate } from "./AndroidPermissionGate";
 import { AndroidSettingsView } from "./AndroidSettingsView";
-import type { AndroidStorageSummary, AndroidTabId } from "./androidHelpers";
+import type {
+  AndroidAppCachesResponse,
+  AndroidDuplicateReport,
+  AndroidJunkReport,
+  AndroidStorageSummary,
+  AndroidTabId,
+} from "./androidHelpers";
+
+export interface AndroidCleanupCache {
+  junkReport: AndroidJunkReport | null;
+  dupReport: AndroidDuplicateReport | null;
+  appCaches: AndroidAppCachesResponse | null;
+  selectedJunkPaths: Set<string>;
+  selectedDupPaths: Set<string>;
+  keepByHash: Record<string, string>;
+}
 
 declare global {
   interface Window {
@@ -48,9 +63,18 @@ export function AndroidAppShell({
   const [loadingSummary, setLoadingSummary] = useState(false);
   const [lastReport, setLastReport] = useState<ScanReport | null>(null);
   const [cleanupCount, setCleanupCount] = useState(0);
+  const [cleanupCache, setCleanupCache] = useState<AndroidCleanupCache>({
+    junkReport: null,
+    dupReport: null,
+    appCaches: null,
+    selectedJunkPaths: new Set(),
+    selectedDupPaths: new Set(),
+    keepByHash: {},
+  });
   const [autoScanSignal, setAutoScanSignal] = useState(0);
   const [toast, setToast] = useState<ToastMsg | null>(null);
   const backHandlerRef = useRef<(() => boolean) | null>(null);
+  const refreshingRef = useRef(false);
 
   const notify = useCallback((kind: "success" | "error", text: string) => {
     setToast({ id: Date.now(), kind, text });
@@ -85,21 +109,36 @@ export function AndroidAppShell({
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [checkPermission]);
 
-  const refreshSummary = useCallback(async () => {
-    setLoadingSummary(true);
-    try {
-      const s = await api.androidGetStorageSummary();
-      setSummary(s);
-    } catch (err) {
-      notify("error", `Storage summary unavailable: ${String(err)}`);
-    } finally {
-      setLoadingSummary(false);
-    }
-  }, [notify]);
+  const refreshSummary = useCallback(
+    async (manual = false) => {
+      if (refreshingRef.current) return;
+      refreshingRef.current = true;
+      setLoadingSummary(true);
+      try {
+        const minSpin = manual
+          ? new Promise<void>((resolve) => window.setTimeout(resolve, 500))
+          : Promise.resolve();
+        const [s] = await Promise.all([api.androidGetStorageSummary(), minSpin]);
+        setSummary(s);
+        if (manual) {
+          notify("success", "Storage summary refreshed");
+        }
+      } catch (err) {
+        if (manual) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+        }
+        notify("error", `Storage summary unavailable: ${String(err)}`);
+      } finally {
+        refreshingRef.current = false;
+        setLoadingSummary(false);
+      }
+    },
+    [notify],
+  );
 
   useEffect(() => {
     if (permissionGranted === true) {
-      void refreshSummary();
+      void refreshSummary(false);
     }
   }, [permissionGranted, refreshSummary]);
 
@@ -156,10 +195,10 @@ export function AndroidAppShell({
 
         <button
           type="button"
-          onClick={() => void refreshSummary()}
+          onClick={() => void refreshSummary(true)}
           disabled={loadingSummary}
           aria-label="Refresh storage summary"
-          className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-60"
+          className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform disabled:opacity-70"
           style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
         >
           <RefreshCw size={15} className={loadingSummary ? "animate-spin" : ""} />
@@ -195,6 +234,8 @@ export function AndroidAppShell({
 
         {activeTab === "cleanup" && (
           <AndroidCleanupView
+            cache={cleanupCache}
+            onUpdateCache={setCleanupCache}
             onCountChange={setCleanupCount}
             onNotify={notify}
             onRegisterBackHandler={(fn) => {

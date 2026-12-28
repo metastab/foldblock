@@ -116,10 +116,21 @@ export function App() {
   const handleCheckForUpdates = useCallback(async () => {
     setCheckingUpdates(true);
     try {
-      const next = await api.checkForUpdates(true);
+      const [next] = await Promise.all([
+        api.checkForUpdates(true),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 480)),
+      ]);
       setUpdateStatus(next);
-    } catch {
-      // Keep quiet on unexpected IPC failure
+    } catch (err) {
+      setUpdateStatus((prev) => ({
+        current_version: prev?.current_version ?? "0.4.5",
+        latest_version: null,
+        release_url: null,
+        update_available: false,
+        checked_at_unix: Math.floor(Date.now() / 1000),
+        source: "offline",
+        message: String(err),
+      }));
     } finally {
       setCheckingUpdates(false);
     }

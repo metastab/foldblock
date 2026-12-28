@@ -243,3 +243,48 @@ pub fn open_app_info<R: Runtime>(app: &AppHandle<R>, package_name: &str) -> Resu
         .run_mobile_plugin::<()>("openAppInfo", PackagePayload { package_name })
         .map_err(|e| e.to_string())
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseCheckPayload<'a> {
+    current_version: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseJsonResponse {
+    json: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UrlPayload<'a> {
+    url: &'a str,
+}
+
+pub fn fetch_latest_release_json<R: Runtime>(
+    app: &AppHandle<R>,
+    current_version: &str,
+) -> Result<String, String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    let resp: ReleaseJsonResponse = bridge
+        .0
+        .run_mobile_plugin(
+            "fetchLatestReleaseJson",
+            ReleaseCheckPayload { current_version },
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(resp.json)
+}
+
+pub fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    bridge
+        .0
+        .run_mobile_plugin::<()>("openExternalUrl", UrlPayload { url })
+        .map_err(|e| e.to_string())
+}

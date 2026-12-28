@@ -324,7 +324,7 @@ export function AndroidAnalyzerView({
             <button
               type="button"
               onClick={() => void runScan(true)}
-              className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+              className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer active:scale-95 transition-transform"
               style={{
                 backgroundColor: "var(--md-sys-color-surface-container-high)",
                 color: "var(--md-sys-color-on-surface)",
@@ -428,15 +428,17 @@ export function AndroidAnalyzerView({
 
         {report && currentNode && (
           <>
-            {/* Touch-friendly Treemap */}
+            {/* Strictly contained pure-quad Treemap */}
             {treemapNodes.length > 0 && (
-              <div className="h-52 w-full rounded-[24px] overflow-hidden">
+              <div className="relative h-56 w-full rounded-[16px] overflow-hidden shrink-0">
                 <Treemap
                   nodes={treemapNodes}
                   apparentSize={false}
                   totalParentBytes={parentTotalBytes}
                   selectedPath={sheetNode?.path ?? null}
                   seedHex={seedHex}
+                  compact
+                  quadMode
                   onSelect={(node) => {
                     if (node.is_dir && !nodeIsRestricted(node, skippedSet)) {
                       setCurrentPath(node.path);
@@ -450,13 +452,17 @@ export function AndroidAnalyzerView({
                       setCurrentPath(node.path);
                     }
                   }}
-                  onInspectRemainder={() => {}}
+                  onInspectRemainder={() => {
+                    document
+                      .getElementById("android-analyzer-list")
+                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
                 />
               </div>
             )}
 
             {/* Stacked single-column touch cards */}
-            <div className="space-y-2">
+            <div id="android-analyzer-list" className="space-y-2">
               {sortedChildren.map((node) => {
                 const restricted = nodeIsRestricted(node, skippedSet);
                 const pct =
