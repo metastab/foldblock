@@ -2,6 +2,7 @@ import { AppWindow, ChevronRight, ExternalLink, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/tauri";
 import { SquircleButton } from "../components/m3/SquircleButton";
+import { AndroidAppIcon } from "./AndroidMediaIcon";
 import {
   type AndroidAppCacheEntry,
   type AndroidAppCachesResponse,
@@ -241,13 +242,16 @@ export function AndroidAppCachesCard({
                     className="w-full rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99] transition-transform"
                     style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium truncate">{app.appName}</div>
-                      <div
-                        className="text-[10px] truncate"
-                        style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                      >
-                        {app.packageName}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AndroidAppIcon packageName={app.packageName} size={32} />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{app.appName}</div>
+                        <div
+                          className="text-[10px] truncate"
+                          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                        >
+                          {app.packageName}
+                        </div>
                       </div>
                     </div>
                     <span
@@ -284,25 +288,28 @@ export function AndroidAppCachesCard({
                 className="rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2"
                 style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium truncate">
-                    {app.appName}
-                    {showSizes ? (
-                      <span
-                        className="font-semibold tabular-nums"
-                        style={{ color: "var(--md-sys-color-primary)" }}
-                      >
-                        {" "}· {formatBytesDecimalOrIec(app.cacheBytes)}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div
-                    className="text-[10px] truncate tabular-nums"
-                    style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                  >
-                    {showSizes
-                      ? `Data ${formatBytesDecimalOrIec(app.dataBytes)} · Total ${formatBytesDecimalOrIec(appTotalBytes(app))}`
-                      : app.packageName}
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <AndroidAppIcon packageName={app.packageName} size={34} />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium truncate">
+                      {app.appName}
+                      {showSizes ? (
+                        <span
+                          className="font-semibold tabular-nums"
+                          style={{ color: "var(--md-sys-color-primary)" }}
+                        >
+                          {" "}· {formatBytesDecimalOrIec(app.cacheBytes)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div
+                      className="text-[10px] truncate tabular-nums"
+                      style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                    >
+                      {showSizes
+                        ? `Data ${formatBytesDecimalOrIec(app.dataBytes)} · Total ${formatBytesDecimalOrIec(appTotalBytes(app))}`
+                        : app.packageName}
+                    </div>
                   </div>
                 </div>
                 <button
@@ -445,31 +452,34 @@ export function AndroidAppCachesCard({
                     className="rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2"
                     style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium truncate">
-                        {app.appName}
-                        {showSizes ? (
-                          <span
-                            className="font-semibold tabular-nums"
-                            style={{ color: "var(--md-sys-color-primary)" }}
-                          >
-                            {" "}· {formatBytesDecimalOrIec(
-                              sortBy === "data"
-                                ? app.dataBytes
-                                : sortBy === "total"
-                                  ? appTotalBytes(app)
-                                  : app.cacheBytes,
-                            )}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div
-                        className="text-[10px] truncate tabular-nums"
-                        style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                      >
-                        {showSizes
-                          ? `Cache ${formatBytesDecimalOrIec(app.cacheBytes)} · Data ${formatBytesDecimalOrIec(app.dataBytes)}`
-                          : app.packageName}
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <AndroidAppIcon packageName={app.packageName} size={34} />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium truncate">
+                          {app.appName}
+                          {showSizes ? (
+                            <span
+                              className="font-semibold tabular-nums"
+                              style={{ color: "var(--md-sys-color-primary)" }}
+                            >
+                              {" "}· {formatBytesDecimalOrIec(
+                                sortBy === "data"
+                                  ? app.dataBytes
+                                  : sortBy === "total"
+                                    ? appTotalBytes(app)
+                                    : app.cacheBytes,
+                              )}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div
+                          className="text-[10px] truncate tabular-nums"
+                          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                        >
+                          {showSizes
+                            ? `Cache ${formatBytesDecimalOrIec(app.cacheBytes)} · Data ${formatBytesDecimalOrIec(app.dataBytes)}`
+                            : app.packageName}
+                        </div>
                       </div>
                     </div>
                     <button

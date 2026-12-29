@@ -2,7 +2,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Info,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -15,6 +14,7 @@ import { SquircleButton } from "../components/m3/SquircleButton";
 import { AndroidAppCachesCard } from "./AndroidAppCachesCard";
 import type { AndroidCleanupCache } from "./AndroidAppShell";
 import { AndroidDuplicatesSection } from "./AndroidDuplicatesSection";
+import { AndroidApkIcon } from "./AndroidMediaIcon";
 import {
   ANDROID_PRIMARY_ROOT,
   type AndroidAppCachesResponse,
@@ -356,16 +356,16 @@ export function AndroidCleanupView({
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
       <div className="shrink-0 px-4 pt-2 pb-2 flex items-center justify-between gap-2">
-        <div
-          className="rounded-2xl px-3 py-2 flex items-center gap-2 text-[11px] flex-1 min-w-0"
-          style={{
-            backgroundColor: "var(--md-sys-color-surface-container-low)",
-            color: "var(--md-sys-color-on-surface-variant)",
-          }}
+        <span
+          className="text-xs font-medium"
+          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
         >
-          <Info size={13} className="shrink-0" style={{ color: "var(--md-sys-color-primary)" }} />
-          <span className="truncate">Public shared storage · Android/data skipped</span>
-        </div>
+          {loadingJunk
+            ? "Scanning storage..."
+            : junkCategories.length > 0
+              ? `${junkCategories.length} cleanup categories`
+              : "Storage looks clean"}
+        </span>
         <button
           type="button"
           onClick={handleRefreshAll}
@@ -540,6 +540,9 @@ export function AndroidCleanupView({
                             >
                               {checked && <Check size={11} strokeWidth={3} />}
                             </span>
+                            {cat.id === "obsolete_apks" && (
+                              <AndroidApkIcon path={item.path} name={item.name} size={30} />
+                            )}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="text-[11px] font-medium truncate">

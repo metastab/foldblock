@@ -14,6 +14,7 @@ import type {
   AndroidAppCachesResponse,
   AndroidDuplicateReport,
   AndroidJunkReport,
+  AndroidRecentFile,
   AndroidStorageSummary,
   AndroidTabId,
 } from "./androidHelpers";
@@ -62,6 +63,8 @@ export function AndroidAppShell({
   const [summary, setSummary] = useState<AndroidStorageSummary | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
   const [lastReport, setLastReport] = useState<ScanReport | null>(null);
+  const [recentFiles, setRecentFiles] = useState<AndroidRecentFile[]>([]);
+  const [analyzerRequestedPath, setAnalyzerRequestedPath] = useState<string | null>(null);
   const [cleanupCount, setCleanupCount] = useState(0);
   const [cleanupCache, setCleanupCache] = useState<AndroidCleanupCache>({
     junkReport: null,
@@ -75,6 +78,21 @@ export function AndroidAppShell({
   const [toast, setToast] = useState<ToastMsg | null>(null);
   const backHandlerRef = useRef<(() => boolean) | null>(null);
   const refreshingRef = useRef(false);
+
+  // Pull top 20 recent files from the cached Rust scan index whenever a scan completes.
+  useEffect(() => {
+    if (!lastReport) return;
+    let cancelled = false;
+    void api
+      .androidGetRecentFiles(20)
+      .then((items) => {
+        if (!cancelled) setRecentFiles(items);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [lastReport]);
 
   const notify = useCallback((kind: "success" | "error", text: string) => {
     setToast({ id: Date.now(), kind, text });
@@ -211,10 +229,19 @@ export function AndroidAppShell({
             summary={summary}
             loading={loadingSummary}
             lastReport={lastReport}
+            recentFiles={recentFiles}
             onScanSharedStorage={() => {
               setAutoScanSignal((n) => n + 1);
               setActiveTab("analyzer");
             }}
+            onRevealInAnalyzer={(path) => {
+              setAnalyzerRequestedPath(path);
+              setActiveTab("analyzer");
+            }}
+            onRecentDeleted={(path) => {
+              setRecentFiles((prev) => prev.filter((f) => f.path !== path));
+            }}
+            onNotify={notify}
           />
         )}
 
@@ -225,6 +252,8 @@ export function AndroidAppShell({
             summary={summary}
             seedHex={prefs.seedHex}
             autoScanSignal={autoScanSignal}
+            requestedPath={analyzerRequestedPath}
+            onClearRequestedPath={() => setAnalyzerRequestedPath(null)}
             onNotify={notify}
             onRegisterBackHandler={(fn) => {
               backHandlerRef.current = fn;
@@ -253,6 +282,9 @@ export function AndroidAppShell({
             onCheckForUpdates={onCheckForUpdates}
             onOpenReleasePage={onOpenReleasePage}
             onRequestAllFilesAccess={requestAllFiles}
+            onRegisterBackHandler={(fn) => {
+              backHandlerRef.current = fn;
+            }}
           />
         )}
       </main>

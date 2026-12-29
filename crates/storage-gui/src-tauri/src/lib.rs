@@ -65,6 +65,10 @@ pub fn run() {
             commands::android_request_usage_stats_access,
             commands::android_get_top_app_caches,
             commands::android_open_app_info,
+            commands::android_get_app_icon,
+            commands::android_get_apk_icon,
+            commands::android_get_media_thumbnail,
+            commands::android_get_recent_files,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Foldblock");

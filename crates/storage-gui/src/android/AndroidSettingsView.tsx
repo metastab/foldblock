@@ -1,6 +1,8 @@
-import { ArrowUpRight, FolderLock, RefreshCw, ShieldAlert } from "lucide-react";
+import { ArrowUpRight, FolderLock, History, RefreshCw, ShieldAlert } from "lucide-react";
+import { useState } from "react";
 import type { UpdateCheckResult } from "../api/types";
 import { THEME_MOOD_PRESETS, type ThemePreferences } from "../theme/m3Theme";
+import { AndroidChangelogSheet } from "./AndroidChangelogSheet";
 
 interface AndroidSettingsViewProps {
   prefs: ThemePreferences;
@@ -10,6 +12,7 @@ interface AndroidSettingsViewProps {
   onCheckForUpdates: () => void;
   onOpenReleasePage: (url: string) => void;
   onRequestAllFilesAccess: () => void;
+  onRegisterBackHandler?: (fn: (() => boolean) | null) => void;
 }
 
 export function AndroidSettingsView({
@@ -20,7 +23,10 @@ export function AndroidSettingsView({
   onCheckForUpdates,
   onOpenReleasePage,
   onRequestAllFilesAccess,
+  onRegisterBackHandler,
 }: AndroidSettingsViewProps) {
+  const [changelogOpen, setChangelogOpen] = useState(false);
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-2 pb-6 space-y-4">
       {/* Theme Section */}
@@ -105,7 +111,7 @@ export function AndroidSettingsView({
           <div className="min-w-0">
             <h2 className="text-sm font-semibold">Updates</h2>
             <p className="text-[11px]" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-              Current version: v{updateStatus?.current_version ?? "0.4.5"}
+              Current version: v{updateStatus?.current_version ?? "0.4.7"}
             </p>
           </div>
           <button
@@ -171,6 +177,19 @@ export function AndroidSettingsView({
               </span>
             </div>
           )}
+
+        <button
+          type="button"
+          onClick={() => setChangelogOpen(true)}
+          className="w-full h-10 px-3.5 rounded-2xl flex items-center justify-center gap-2 text-xs font-medium cursor-pointer active:scale-[0.99] transition-transform"
+          style={{
+            backgroundColor: "var(--md-sys-color-surface-container)",
+            color: "var(--md-sys-color-on-surface)",
+          }}
+        >
+          <History size={14} style={{ color: "var(--md-sys-color-primary)" }} />
+          <span>View changelog</span>
+        </button>
       </section>
 
       {/* Storage Permission Shortcut */}
@@ -255,6 +274,12 @@ export function AndroidSettingsView({
         <p>Isolated Android v1 GUI build (pure shared-storage analyzer, no background daemons or CLI).</p>
         <p className="text-[11px]">License: MIT OR Apache-2.0</p>
       </section>
+
+      <AndroidChangelogSheet
+        open={changelogOpen}
+        onClose={() => setChangelogOpen(false)}
+        onRegisterBackHandler={onRegisterBackHandler}
+      />
     </div>
   );
 }

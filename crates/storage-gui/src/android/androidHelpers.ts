@@ -127,6 +127,15 @@ export interface AndroidAppCachesResponse {
   totalApps: number;
 }
 
+export interface AndroidRecentFile {
+  path: string;
+  name: string;
+  parentFolder: string;
+  sizeBytes: number;
+  modifiedEpochMs: number;
+  extension: string | null;
+}
+
 export function normalizePosixPath(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed === "/") return "/";

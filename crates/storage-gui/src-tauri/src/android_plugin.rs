@@ -288,3 +288,57 @@ pub fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<()
         .run_mobile_plugin::<()>("openExternalUrl", UrlPayload { url })
         .map_err(|e| e.to_string())
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DataUriResponse {
+    #[serde(default)]
+    data_uri: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThumbnailPayload<'a> {
+    path: &'a str,
+    is_video: bool,
+}
+
+pub fn get_app_icon<R: Runtime>(
+    app: &AppHandle<R>,
+    package_name: &str,
+) -> Result<Option<String>, String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    let resp: DataUriResponse = bridge
+        .0
+        .run_mobile_plugin("getAppIcon", PackagePayload { package_name })
+        .map_err(|e| e.to_string())?;
+    Ok(resp.data_uri)
+}
+
+pub fn get_apk_icon<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<Option<String>, String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    let resp: DataUriResponse = bridge
+        .0
+        .run_mobile_plugin("getApkIcon", PathPayload { path })
+        .map_err(|e| e.to_string())?;
+    Ok(resp.data_uri)
+}
+
+pub fn get_media_thumbnail<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+    is_video: bool,
+) -> Result<Option<String>, String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    let resp: DataUriResponse = bridge
+        .0
+        .run_mobile_plugin("getMediaThumbnail", ThumbnailPayload { path, is_video })
+        .map_err(|e| e.to_string())?;
+    Ok(resp.data_uri)
+}

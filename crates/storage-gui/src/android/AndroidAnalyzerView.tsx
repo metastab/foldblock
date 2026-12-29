@@ -1,7 +1,6 @@
 import {
   ChevronRight,
   ExternalLink,
-  FileText,
   Folder,
   FolderLock,
   Info,
@@ -19,6 +18,7 @@ import { ConfirmModal } from "../components/common/UiPrimitives";
 import { MorphingLoader } from "../components/m3/MorphingLoader";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import { Treemap } from "../views/Treemap";
+import { AndroidAdvancedTreemap } from "./AndroidAdvancedTreemap";
 import {
   ANDROID_PRIMARY_ROOT,
   buildAndroidBreadcrumbs,
@@ -28,6 +28,7 @@ import {
   nodeIsRestricted,
   type AndroidStorageSummary,
 } from "./androidHelpers";
+import { AndroidFileThumb } from "./AndroidMediaIcon";
 
 interface AndroidAnalyzerViewProps {
   report: ScanReport | null;
@@ -35,6 +36,8 @@ interface AndroidAnalyzerViewProps {
   summary: AndroidStorageSummary | null;
   seedHex: string;
   autoScanSignal: number;
+  requestedPath?: string | null;
+  onClearRequestedPath?: () => void;
   onNotify: (kind: "success" | "error", text: string) => void;
   onRegisterBackHandler: (handler: (() => boolean) | null) => void;
 }
@@ -56,13 +59,15 @@ export function AndroidAnalyzerView({
   summary,
   seedHex,
   autoScanSignal,
+  requestedPath,
+  onClearRequestedPath,
   onNotify,
   onRegisterBackHandler,
 }: AndroidAnalyzerViewProps) {
   const [currentPath, setCurrentPath] = useState<string>(ANDROID_PRIMARY_ROOT);
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<AnalyzeProgressEvent | null>(null);
-  const [gapMode, setGapMode] = useState(false);
+  const [advancedMapOpen, setAdvancedMapOpen] = useState(false);
   const [sheetNode, setSheetNode] = useState<FsNode | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<FsNode | null>(null);
@@ -70,6 +75,7 @@ export function AndroidAnalyzerView({
   const longPressTimerRef = useRef<number | null>(null);
   const touchMovedRef = useRef(false);
   const lastAutoScanRef = useRef(0);
+  const advancedBackRef = useRef<(() => boolean) | null>(null);
 
   const skippedSet = useMemo(
     () => new Set(report?.skipped_paths ?? []),
@@ -147,9 +153,34 @@ export function AndroidAnalyzerView({
     return buildAndroidBreadcrumbs(report.root, currentNode.path);
   }, [currentNode, report]);
 
+  // Jump to parent folder when revealed from Overview Recent Files.
+  useEffect(() => {
+    if (!requestedPath || !report) return;
+    const hit = findNode(report.tree, requestedPath);
+    if (hit) {
+      if (hit.is_dir && !nodeIsRestricted(hit, skippedSet)) {
+        setCurrentPath(hit.path);
+      } else {
+        const lastSlash = hit.path.lastIndexOf("/");
+        if (lastSlash > 0) {
+          const parentPath = hit.path.slice(0, lastSlash);
+          if (findNode(report.tree, parentPath)) {
+            setCurrentPath(parentPath);
+          }
+        }
+        setShowDetails(false);
+        setSheetNode(hit);
+      }
+    }
+    onClearRequestedPath?.();
+  }, [onClearRequestedPath, report, requestedPath, skippedSet]);
+
   // Android hardware/gesture back button steps out of overlays & breadcrumbs before exiting.
   useEffect(() => {
     onRegisterBackHandler(() => {
+      if (advancedMapOpen && advancedBackRef.current) {
+        return advancedBackRef.current();
+      }
       if (confirmDelete) {
         setConfirmDelete(null);
         return true;
@@ -167,24 +198,20 @@ export function AndroidAnalyzerView({
       return false;
     });
     return () => onRegisterBackHandler(null);
-  }, [breadcrumbs, confirmDelete, onRegisterBackHandler, sheetNode]);
+  }, [advancedMapOpen, breadcrumbs, confirmDelete, onRegisterBackHandler, sheetNode]);
 
   const sortedChildren = useMemo(() => {
     if (!currentNode) return [];
     return [...currentNode.children].sort((a, b) => {
       const aRest = nodeIsRestricted(a, skippedSet);
       const bRest = nodeIsRestricted(b, skippedSet);
-      if (gapMode) {
-        if (aRest !== bRest) return aRest ? -1 : 1;
-      } else {
-        if (aRest !== bRest) return aRest ? 1 : -1;
-      }
+      if (aRest !== bRest) return aRest ? 1 : -1;
       if (b.allocated_bytes !== a.allocated_bytes) {
         return b.allocated_bytes - a.allocated_bytes;
       }
       return a.name.localeCompare(b.name);
     });
-  }, [currentNode, gapMode, skippedSet]);
+  }, [currentNode, skippedSet]);
 
   const treemapNodes = useMemo(
     () => sortedChildren.filter((n) => !nodeIsRestricted(n, skippedSet) && n.allocated_bytes > 0),
@@ -254,24 +281,10 @@ export function AndroidAnalyzerView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-      {/* Compact Header Strip */}
+      {/* Compact Header Controls (no redundant root banner) */}
       <div className="shrink-0 px-4 pt-2 pb-2.5 space-y-2.5">
-        <div
-          className="rounded-2xl px-3.5 py-2 flex items-center gap-2 text-[11px]"
-          style={{
-            backgroundColor: "var(--md-sys-color-surface-container-low)",
-            color: "var(--md-sys-color-on-surface-variant)",
-            border: "1px solid var(--md-sys-color-outline-variant)",
-          }}
-        >
-          <Info size={13} className="shrink-0" style={{ color: "var(--md-sys-color-primary)" }} />
-          <span className="truncate">
-            Public storage only · Android/data &amp; system files require root
-          </span>
-        </div>
-
         <div className="flex items-center justify-between gap-2">
-          {/* Scanned Size / Gap Breakdown toggle chip */}
+          {/* Standard / Advanced Map toggle chip */}
           <div
             className="inline-flex p-0.5 rounded-full shrink-0"
             style={{
@@ -281,29 +294,32 @@ export function AndroidAnalyzerView({
           >
             <button
               type="button"
-              onClick={() => setGapMode(false)}
+              onClick={() => setAdvancedMapOpen(false)}
               className="h-8 px-3 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors"
               style={{
-                backgroundColor: !gapMode ? "var(--md-sys-color-primary)" : "transparent",
-                color: !gapMode
+                backgroundColor: !advancedMapOpen ? "var(--md-sys-color-primary)" : "transparent",
+                color: !advancedMapOpen
                   ? "var(--md-sys-color-on-primary)"
                   : "var(--md-sys-color-on-surface-variant)",
               }}
             >
-              Scanned Size
+              Standard
             </button>
             <button
               type="button"
-              onClick={() => setGapMode(true)}
-              className="h-8 px-3 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors"
+              disabled={!report}
+              onClick={() => setAdvancedMapOpen(true)}
+              className="h-8 px-3 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
               style={{
-                backgroundColor: gapMode ? "var(--md-sys-color-tertiary-container)" : "transparent",
-                color: gapMode
-                  ? "var(--md-sys-color-on-tertiary-container)"
+                backgroundColor: advancedMapOpen
+                  ? "var(--md-sys-color-primary-container)"
+                  : "transparent",
+                color: advancedMapOpen
+                  ? "var(--md-sys-color-on-primary-container)"
                   : "var(--md-sys-color-on-surface-variant)",
               }}
             >
-              Gap Breakdown
+              Advanced Map
             </button>
           </div>
 
@@ -367,20 +383,6 @@ export function AndroidAnalyzerView({
                 </div>
               );
             })}
-          </div>
-        )}
-
-        {gapMode && report && (
-          <div
-            className="rounded-2xl px-3.5 py-2 text-[11.5px] leading-snug"
-            style={{
-              backgroundColor: "var(--md-sys-color-tertiary-container)",
-              color: "var(--md-sys-color-on-tertiary-container)",
-            }}
-          >
-            Used {formatBytesDecimalOrIec(partitionUsed)} · Scanned{" "}
-            {formatBytesDecimalOrIec(scannedTotal)} · Gap ~
-            {formatBytesDecimalOrIec(partitionGap)} in apps/system/restricted folders. Restricted entries show <strong>—</strong> because Android exposes no unprivileged per-folder byte count.
           </div>
         )}
       </div>
@@ -497,37 +499,33 @@ export function AndroidAnalyzerView({
                       backgroundColor: restricted
                         ? "var(--md-sys-color-surface-container)"
                         : "var(--md-sys-color-surface-container-low)",
-                      border:
-                        restricted && gapMode
-                          ? "1px solid var(--md-sys-color-tertiary)"
-                          : "1px solid transparent",
+                      border: "1px solid transparent",
                     }}
                   >
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center"
-                          style={{
-                            backgroundColor: restricted
-                              ? "var(--md-sys-color-surface-container-highest)"
-                              : node.is_dir
-                                ? "var(--md-sys-color-primary-container)"
-                                : "var(--md-sys-color-secondary-container)",
-                            color: restricted
-                              ? "var(--md-sys-color-on-surface-variant)"
-                              : node.is_dir
-                                ? "var(--md-sys-color-on-primary-container)"
-                                : "var(--md-sys-color-on-secondary-container)",
-                          }}
-                        >
-                          {restricted ? (
-                            <FolderLock size={16} />
-                          ) : node.is_dir ? (
-                            <Folder size={16} />
-                          ) : (
-                            <FileText size={16} />
-                          )}
-                        </span>
+                        {!restricted && !node.is_dir ? (
+                          <AndroidFileThumb
+                            path={node.path}
+                            name={node.name}
+                            extension={node.extension}
+                            size={36}
+                          />
+                        ) : (
+                          <span
+                            className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center"
+                            style={{
+                              backgroundColor: restricted
+                                ? "var(--md-sys-color-surface-container-highest)"
+                                : "var(--md-sys-color-primary-container)",
+                              color: restricted
+                                ? "var(--md-sys-color-on-surface-variant)"
+                                : "var(--md-sys-color-on-primary-container)",
+                            }}
+                          >
+                            {restricted ? <FolderLock size={16} /> : <Folder size={16} />}
+                          </span>
+                        )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="text-[13.5px] font-medium truncate">
@@ -770,6 +768,22 @@ export function AndroidAnalyzerView({
         onCancel={() => setConfirmDelete(null)}
         onConfirm={() => void handleConfirmDelete()}
       />
+
+      {advancedMapOpen && report && currentNode && (
+        <AndroidAdvancedTreemap
+          rootPath={report.root}
+          currentNode={currentNode}
+          skippedSet={skippedSet}
+          partitionGapBytes={partitionGap}
+          isAtRoot={currentNode.path === report.root}
+          onNavigateDir={setCurrentPath}
+          onOpenFile={(node) => void handleOpenFile(node)}
+          onExit={() => setAdvancedMapOpen(false)}
+          onRegisterBackHandler={(fn) => {
+            advancedBackRef.current = fn;
+          }}
+        />
+      )}
     </div>
   );
 }

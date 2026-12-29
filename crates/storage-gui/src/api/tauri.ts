@@ -25,6 +25,7 @@ import type {
   AndroidDeleteResult,
   AndroidDuplicateReport,
   AndroidJunkReport,
+  AndroidRecentFile,
 } from "../android/androidHelpers";
 
 export const api = {
@@ -115,6 +116,14 @@ export const api = {
     invoke<AndroidAppCachesResponse>("android_get_top_app_caches", { limit }),
   androidOpenAppInfo: (packageName: string) =>
     invoke<void>("android_open_app_info", { packageName }),
+  androidGetAppIcon: (packageName: string) =>
+    invoke<string | null>("android_get_app_icon", { packageName }),
+  androidGetApkIcon: (path: string) =>
+    invoke<string | null>("android_get_apk_icon", { path }),
+  androidGetMediaThumbnail: (path: string, isVideo: boolean) =>
+    invoke<string | null>("android_get_media_thumbnail", { path, isVideo }),
+  androidGetRecentFiles: (limit?: number) =>
+    invoke<AndroidRecentFile[]>("android_get_recent_files", { limit: limit ?? 20 }),
   getCachedUpdateStatus: () => invoke<UpdateCheckResult>("get_cached_update_status"),
   checkForUpdates: (force: boolean) => invoke<UpdateCheckResult>("check_for_updates", { force }),
   openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),

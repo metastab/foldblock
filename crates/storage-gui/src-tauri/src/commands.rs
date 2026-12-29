@@ -2982,6 +2982,95 @@ pub async fn android_open_app_info(app: AppHandle, package_name: String) -> Resu
     }
 }
 
+#[tauri::command]
+pub async fn android_get_app_icon(
+    app: AppHandle,
+    package_name: String,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        tokio::task::spawn_blocking(move || {
+            crate::android_plugin::get_app_icon(&app, &package_name)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, package_name);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn android_get_apk_icon(app: AppHandle, path: String) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        tokio::task::spawn_blocking(move || crate::android_plugin::get_apk_icon(&app, &path))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, path);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn android_get_media_thumbnail(
+    app: AppHandle,
+    path: String,
+    is_video: bool,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        tokio::task::spawn_blocking(move || {
+            crate::android_plugin::get_media_thumbnail(&app, &path, is_video)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, path, is_video);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn android_get_recent_files(
+    state: State<'_, GuiState>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let tree_opt = {
+            let cache = state.analyze_cache.lock().await;
+            cache
+                .get(storage_core::platform::android::PRIMARY_STORAGE_ROOT)
+                .or_else(|| cache.values().next())
+                .map(|r| r.tree.clone())
+        };
+        let Some(tree) = tree_opt else {
+            return serde_json::to_value(Vec::<serde_json::Value>::new())
+                .map_err(|e| e.to_string());
+        };
+        let cap = limit.unwrap_or(20).clamp(1, 50);
+        let recent = tokio::task::spawn_blocking(move || {
+            storage_core::analyzer::android::collect_recent_files_from_tree(&tree, cap)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        serde_json::to_value(recent).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (state, limit);
+        serde_json::to_value(Vec::<serde_json::Value>::new()).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

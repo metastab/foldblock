@@ -455,21 +455,42 @@ jobs:
             release-artifacts/*.apk
             release-artifacts/SHA256SUMS
           body: |
-            ## Foldblock Release `${{ github.ref_name }}`
+            # Foldblock `${{ github.ref_name }}`
 
-            Choose the distribution track that fits your workflow:
+            ### Highlights
+            - **Android:** Added fullscreen WinDirStat-style Advanced Treemap mode, Recent Files on Overview, and app/APK icons.
+            - **Android:** Added lazy media thumbnails, custom file-format icons, and the in-app Changelog bottom sheet.
+            - **Desktop (Windows / Linux):** No desktop changes in this release.
 
-            ### 1. Desktop GUI + CLI / TUI (All-in-One)
+            ### Fixes & Improvements
+            - Fixed the Cleanup tab freeze on Android and added animated feedback to Refresh and Check for Updates buttons.
+            - Removed the redundant "Public storage only" top banner from Analyzer and Cleanup tabs.
+
+            ### Upgrade Notes
+            > **Note:** If you are upgrading from an older Android APK signed with a different keystore, uninstall the previous version once before installing this release.
+
+            ---
+
+            <details>
+            <summary><strong>Which file should I download? (3-Track Download Guide)</strong></summary>
+
+            #### 1. Desktop GUI + CLI / TUI (All-in-One)
             - **Arch / CachyOS standalone package:** `foldblock-*.pkg.tar.zst` (`pacman -U` single-file install — includes `foldblock`, `foldblock-cli`, `foldblock-tui`, `storaged-user`, `storaged-helper`, systemd, D-Bus, Polkit, and desktop icons)
             - **Portable Linux AppImage:** `Foldblock-*-x86_64.AppImage` (cross-distro standalone desktop app with native Wayland/Hyprland `AppRun` and automatic `pkexec` / unprivileged fallbacks)
-            - **Windows 10/11 Installers (x86_64):** `Foldblock-*-x64-setup.exe` (NSIS user installer) or `Foldblock-*-x64.msi` (WiX Windows Installer)
+            - **Windows 10/11 Installers (`x86_64`):** `Foldblock-*-x64-setup.exe` (NSIS user installer) or `Foldblock-*-x64.msi` (WiX Windows Installer)
 
-            ### 2. Android (Isolated GUI APK — Sideload)
-            - **Android 11+ ARM64 APK:** `Foldblock-android-*-arm64.apk` (public shared-storage analyzer with `MANAGE_EXTERNAL_STORAGE`, honest partition-gap breakdown, no CLI/daemons, no root required)
+            #### 2. Android (Isolated GUI APK — Sideload)
+            - **Android 11+ ARM64 APK:** `Foldblock-android-*-arm64.apk` (public shared storage analyzer with `MANAGE_EXTERNAL_STORAGE`, no CLI/daemons, no root required)
 
-            ### 3. CLI / TUI Only (Lightweight — Zero GUI / WebKitGTK Dependencies)
+            #### 3. CLI / TUI Only (Lightweight — Zero GUI / WebKitGTK Dependencies)
             - **Arch / CachyOS headless package:** `foldblock-cli-*.pkg.tar.zst` (`pacman -U`, standalone CLI/TUI + daemons for headless hosts)
             - **Portable Linux tarball (`glibc >= 2.35`):** `foldblock-cli-*-linux-x86_64.tar.gz`
-            - **Windows CLI / TUI archive (x86_64):** `foldblock-cli-*-windows-x86_64.zip` (`foldblock-cli.exe`, `foldblock-tui.exe`, `storagectl.exe`)
+            - **Windows CLI / TUI archive (`x86_64`):** `foldblock-cli-*-windows-x86_64.zip` (`foldblock-cli.exe`, `foldblock-tui.exe`, `storagectl.exe`)
 
-            Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
+            </details>
+
+            ---
+
+            ### Verification & Changelog
+            - Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
+            - **Full Changelog:** https://github.com/metastab/foldblock/compare/v0.4.5...${{ github.ref_name }}

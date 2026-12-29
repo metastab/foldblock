@@ -8,7 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.media.MediaScannerConnection
+import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -17,6 +22,9 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
+import android.util.LruCache
+import android.util.Size
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -29,6 +37,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -37,6 +46,12 @@ import java.util.concurrent.Executors
 @InvokeArg
 class PathArgs {
     lateinit var path: String
+}
+
+@InvokeArg
+class ThumbnailArgs {
+    lateinit var path: String
+    var isVideo: Boolean = false
 }
 
 @InvokeArg
@@ -71,6 +86,8 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
     private val ioExecutor = Executors.newFixedThreadPool(4) { runnable ->
         Thread(runnable, "foldblock-bridge-io").apply { isDaemon = true }
     }
+    private val iconCache = object : LruCache<String, String>(120) {}
+    private val thumbCache = object : LruCache<String, String>(160) {}
 
     override fun load(webView: WebView) {
         this.webView = webView
@@ -699,6 +716,181 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve()
         } catch (ex: Exception) {
             invoke.reject("Unable to open App Info: ${ex.message}")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun bitmapToWebpDataUri(bitmap: Bitmap, quality: Int = 78): String {
+        val out = ByteArrayOutputStream()
+        val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
+        bitmap.compress(fmt, quality, out)
+        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        return "data:image/webp;base64,$b64"
+    }
+
+    private fun drawableToDataUri(drawable: Drawable, sizePx: Int = 96): String {
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, sizePx, sizePx)
+        drawable.draw(canvas)
+        return try {
+            bitmapToWebpDataUri(bmp, 82)
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    @Command
+    fun getAppIcon(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(PackageArgs::class.java)
+        } catch (_: Exception) {
+            invoke.resolve(JSObject().apply { put("dataUri", null) })
+            return
+        }
+        val pkg = args.packageName.trim()
+        if (pkg.isEmpty() || pkg.contains('/') || pkg.contains('\\')) {
+            invoke.resolve(JSObject().apply { put("dataUri", null) })
+            return
+        }
+        val cacheKey = "app:$pkg"
+        val cached = synchronized(iconCache) { iconCache.get(cacheKey) }
+        if (cached != null) {
+            invoke.resolve(JSObject().apply { put("dataUri", cached) })
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val drawable = activity.packageManager.getApplicationIcon(pkg)
+                val uri = drawableToDataUri(drawable, 96)
+                synchronized(iconCache) { iconCache.put(cacheKey, uri) }
+                invoke.resolve(JSObject().apply { put("dataUri", uri) })
+            } catch (_: Exception) {
+                invoke.resolve(JSObject().apply { put("dataUri", null) })
+            }
+        }
+    }
+
+    @Command
+    fun getApkIcon(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(PathArgs::class.java)
+        } catch (_: Exception) {
+            invoke.resolve(JSObject().apply { put("dataUri", null) })
+            return
+        }
+        val rawPath = args.path.trim()
+        if (!rawPath.lowercase().endsWith(".apk")) {
+            invoke.resolve(JSObject().apply { put("dataUri", null) })
+            return
+        }
+        val cacheKey = "apk:$rawPath"
+        val cached = synchronized(iconCache) { iconCache.get(cacheKey) }
+        if (cached != null) {
+            invoke.resolve(JSObject().apply { put("dataUri", cached) })
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val file = resolveSafePublicFile(rawPath)
+                val pm = activity.packageManager
+                val pkgInfo = getArchivePkgInfo(pm, file.absolutePath)
+                val appInfo = pkgInfo?.applicationInfo
+                if (appInfo == null) {
+                    invoke.resolve(JSObject().apply { put("dataUri", null) })
+                    return@execute
+                }
+                appInfo.sourceDir = file.absolutePath
+                appInfo.publicSourceDir = file.absolutePath
+                val drawable = appInfo.loadIcon(pm)
+                val uri = drawableToDataUri(drawable, 96)
+                synchronized(iconCache) { iconCache.put(cacheKey, uri) }
+                invoke.resolve(JSObject().apply { put("dataUri", uri) })
+            } catch (_: Exception) {
+                invoke.resolve(JSObject().apply { put("dataUri", null) })
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun decodeScaledBitmapFallback(file: File, targetSize: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxDim <= 0) return null
+            var sample = 1
+            while (maxDim / (sample * 2) >= targetSize) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val full = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            val thumb = ThumbnailUtils.extractThumbnail(full, targetSize, targetSize)
+            if (thumb != full) full.recycle()
+            thumb
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Command
+    fun getMediaThumbnail(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(ThumbnailArgs::class.java)
+        } catch (_: Exception) {
+            invoke.resolve(JSObject().apply { put("dataUri", null) })
+            return
+        }
+        val rawPath = args.path.trim()
+        val isVideo = args.isVideo
+        val cacheKey = if (isVideo) "vid:$rawPath" else "img:$rawPath"
+        val cached = synchronized(thumbCache) { thumbCache.get(cacheKey) }
+        if (cached != null) {
+            invoke.resolve(JSObject().apply { put("dataUri", cached) })
+            return
+        }
+        ioExecutor.execute {
+            var bmp: Bitmap? = null
+            try {
+                val file = resolveSafePublicFile(rawPath)
+                if (!file.isFile) {
+                    invoke.resolve(JSObject().apply { put("dataUri", null) })
+                    return@execute
+                }
+                bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val sz = Size(128, 128)
+                    if (isVideo) {
+                        ThumbnailUtils.createVideoThumbnail(file, sz, null)
+                    } else {
+                        ThumbnailUtils.createImageThumbnail(file, sz, null)
+                    }
+                } else {
+                    if (isVideo) {
+                        ThumbnailUtils.createVideoThumbnail(
+                            file.absolutePath,
+                            MediaStore.Images.Thumbnails.MINI_KIND
+                        )
+                    } else {
+                        decodeScaledBitmapFallback(file, 128)
+                    }
+                }
+                val resultBmp = bmp
+                if (resultBmp == null) {
+                    invoke.resolve(JSObject().apply { put("dataUri", null) })
+                    return@execute
+                }
+                val uri = bitmapToWebpDataUri(resultBmp, 72)
+                synchronized(thumbCache) { thumbCache.put(cacheKey, uri) }
+                invoke.resolve(JSObject().apply { put("dataUri", uri) })
+            } catch (_: Exception) {
+                invoke.resolve(JSObject().apply { put("dataUri", null) })
+            } finally {
+                bmp?.recycle()
+            }
         }
     }
 }
