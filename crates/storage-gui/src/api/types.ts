@@ -276,6 +276,16 @@ export interface ScanReport {
   extensions: ExtensionStat[];
 }
 
+export interface DesktopRecentFile {
+  path: string;
+  name: string;
+  parent_folder: string;
+  size_bytes: number;
+  modified_epoch_ms: number;
+  extension: string | null;
+  root_path: string;
+}
+
 export interface ScanOptionsDto {
   one_file_system: boolean;
   apparent_size: boolean;

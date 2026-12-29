@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, formatBytesIec } from "../api/tauri";
 import type { InstalledApp } from "../api/types";
 import { ConfirmModal, EmptyStateCard } from "../components/common/UiPrimitives";
+import { DesktopAppIcon } from "../components/common/DesktopMediaIcon";
 import { RightDrawer } from "../components/layout/RightDrawer";
 import { MorphingLoader } from "../components/m3/MorphingLoader";
 import { PillSegmentedControl } from "../components/m3/PillSegmentedControl";
@@ -238,9 +239,15 @@ export function AppsView({
                   }}
                 >
                   <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold truncate">{app.name}</span>
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <DesktopAppIcon
+                        appId={app.id}
+                        desktopFiles={app.desktop_files}
+                        size={38}
+                      />
+                      <div className="min-w-0 space-y-0.5 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold truncate">{app.name}</span>
                         <span
                           className="px-2 py-0.5 rounded-full text-[11px] font-medium"
                           style={{
@@ -269,6 +276,7 @@ export function AppsView({
                         {app.package_name ?? app.id}
                         {app.description ? ` — ${app.description}` : ""}
                       </p>
+                      </div>
                     </div>
 
                     <div className="text-right shrink-0 tabular-nums">

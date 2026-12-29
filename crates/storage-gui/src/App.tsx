@@ -123,7 +123,7 @@ export function App() {
       setUpdateStatus(next);
     } catch (err) {
       setUpdateStatus((prev) => ({
-        current_version: prev?.current_version ?? "0.4.7",
+        current_version: prev?.current_version ?? "0.5.1",
         latest_version: null,
         release_url: null,
         update_available: false,
@@ -511,6 +511,8 @@ export function App() {
             >
               {activeTab === "overview" && (
                 <OverviewView
+                  platform={desktopPlatform}
+                  refreshTick={refreshTick}
                   overview={overview}
                   loading={loadingOverview}
                   searchQuery={searchQuery}
@@ -519,6 +521,7 @@ export function App() {
                   onCloseDrawer={() => setDrawerOpen(false)}
                   onAnalyzeMount={handleAnalyzeMount}
                   onNavigateTab={setActiveTab}
+                  onNotify={notify}
                 />
               )}
 

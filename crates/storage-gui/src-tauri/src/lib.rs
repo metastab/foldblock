@@ -2,6 +2,8 @@
 mod android_plugin;
 mod commands;
 mod desktop;
+#[cfg(not(target_os = "android"))]
+mod desktop_media;
 #[cfg(target_os = "linux")]
 mod polkit_agent;
 
@@ -69,6 +71,11 @@ pub fn run() {
             commands::android_get_apk_icon,
             commands::android_get_media_thumbnail,
             commands::android_get_recent_files,
+            commands::get_desktop_recent_files,
+            commands::get_desktop_media_thumbnail,
+            commands::get_desktop_file_icon,
+            commands::get_desktop_app_icon,
+            commands::open_path_default,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Foldblock");

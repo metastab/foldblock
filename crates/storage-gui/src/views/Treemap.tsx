@@ -150,11 +150,14 @@ interface TreemapProps {
   apparentSize: boolean;
   totalParentBytes: number;
   selectedPath: string | null;
+  highlightedPath?: string | null;
   seedHex: string;
   compact?: boolean;
   quadMode?: boolean;
+  pureQuad?: boolean;
   onSelect: (node: FsNode) => void;
   onOpenDir: (node: FsNode) => void;
+  onHover?: (node: FsNode | null) => void;
   onOpenHiddenGroup?: () => void;
   onInspectRemainder: () => void;
 }
@@ -165,16 +168,23 @@ export function Treemap({
   apparentSize,
   totalParentBytes,
   selectedPath,
+  highlightedPath = null,
   seedHex,
   compact = false,
   quadMode = false,
+  pureQuad = false,
   onSelect,
   onOpenDir,
+  onHover,
   onOpenHiddenGroup,
   onInspectRemainder,
 }: TreemapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState({ width: compact ? 0 : 900, height: compact ? 0 : 540 });
+  const useQuad = quadMode || pureQuad;
+  const [box, setBox] = useState({
+    width: compact || pureQuad ? 0 : 900,
+    height: compact || pureQuad ? 0 : 540,
+  });
 
   useEffect(() => {
     const el = containerRef.current;
@@ -216,7 +226,7 @@ export function Treemap({
     const hiddenBytes = hiddenAggregate?.bytes ?? 0;
     const totalBytes = sorted.reduce((sum, n) => sum + n.bytes, 0) + hiddenBytes;
     const totalArea = box.width * box.height;
-    const minVisibleBytes = quadMode
+    const minVisibleBytes = useQuad
       ? Math.max(totalBytes * 0.015, totalArea > 0 ? (totalBytes * 900) / totalArea : 0)
       : totalArea > 0
         ? (totalBytes * 2500) / totalArea
@@ -240,7 +250,7 @@ export function Treemap({
 
     for (let idx = 0; idx < sorted.length; idx += 1) {
       const entry = sorted[idx];
-      const shouldKeep = quadMode
+      const shouldKeep = useQuad
         ? visible.length < 24 && entry.bytes >= minVisibleBytes
         : visible.length < 28 && (entry.bytes >= minVisibleBytes || visible.length < 6);
       if (shouldKeep) {
@@ -273,7 +283,7 @@ export function Treemap({
     } else if (remainderItems.length > 1 && remainderBytes > 0) {
       visible.push({
         id: "__treemap_remainder__",
-        label: quadMode
+        label: useQuad
           ? `Other (${remainderItems.length} items)`
           : `${remainderItems.length} smaller items`,
         bytes: remainderBytes,
@@ -286,45 +296,60 @@ export function Treemap({
     }
 
     return computeSquarifiedLayout(visible, box.width, box.height, palette);
-  }, [apparentSize, box.height, box.width, hiddenAggregate, nodes, palette, quadMode]);
+  }, [apparentSize, box.height, box.width, hiddenAggregate, nodes, palette, useQuad]);
 
   return (
     <div
       ref={containerRef}
+      onMouseLeave={() => onHover?.(null)}
       className={
-        compact
-          ? "relative w-full h-full rounded-[16px] overflow-hidden"
-          : "relative w-full h-full min-h-[300px] flex-1 rounded-[24px] overflow-hidden"
+        pureQuad
+          ? "relative w-full h-full overflow-hidden"
+          : compact
+            ? "relative w-full h-full rounded-[16px] overflow-hidden"
+            : "relative w-full h-full min-h-[300px] flex-1 rounded-[24px] overflow-hidden"
       }
       style={{ backgroundColor: "var(--md-sys-color-surface-container-lowest)" }}
     >
       {rects.map(({ item, x, y, w, h, color }) => {
-        const gap = quadMode ? 0 : 2;
+        const gap = useQuad ? 0 : 2;
         const innerW = Math.max(0, w - gap * 2);
         const innerH = Math.max(0, h - gap * 2);
-        if (innerW < (quadMode ? 2 : 6) || innerH < (quadMode ? 2 : 6)) return null;
+        if (innerW < (useQuad ? 2 : 6) || innerH < (useQuad ? 2 : 6)) return null;
 
         const isSelected = !item.isRemainder && !item.isHiddenGroup && selectedPath === item.id;
+        const isHighlighted =
+          !item.isRemainder && !item.isHiddenGroup && highlightedPath === item.id;
         const pct = totalParentBytes > 0 ? (item.bytes / totalParentBytes) * 100 : 0;
 
-        const tier = quadMode
-          ? innerW >= 90 && innerH >= 54
+        const tier = pureQuad
+          ? innerW >= 100 && innerH >= 52
             ? "large"
-            : innerW >= 48 && innerH >= 22
-              ? "compact"
-              : "tiny"
-          : innerW > 135 && innerH > 72
-            ? "large"
-            : innerW > 72 && innerH > 38
+            : innerW >= 68 && innerH >= 36
               ? "medium"
-              : innerW > 42 && innerH > 20
+              : innerW >= 42 && innerH >= 18
                 ? "compact"
-                : "tiny";
+                : "tiny"
+          : quadMode
+            ? innerW >= 90 && innerH >= 54
+              ? "large"
+              : innerW >= 48 && innerH >= 22
+                ? "compact"
+                : "tiny"
+            : innerW > 135 && innerH > 72
+              ? "large"
+              : innerW > 72 && innerH > 38
+                ? "medium"
+                : innerW > 42 && innerH > 20
+                  ? "compact"
+                  : "tiny";
 
         return (
           <button
             key={item.id}
             type="button"
+            onMouseEnter={() => onHover?.(item.node)}
+            onMouseLeave={() => onHover?.(null)}
             onClick={() => {
               if (item.isHiddenGroup && onOpenHiddenGroup) {
                 onOpenHiddenGroup();
@@ -359,27 +384,40 @@ export function Treemap({
               height: `${innerH}px`,
               padding:
                 tier === "large"
-                  ? quadMode
+                  ? useQuad
                     ? "8px 9px"
                     : "10px 12px"
                   : tier === "medium"
-                    ? "6px 8px"
+                    ? "5px 7px"
                     : "2px 4px",
-              borderRadius: quadMode ? "2px" : innerW < 64 || innerH < 44 ? "10px" : "15px",
+              borderRadius: pureQuad
+                ? "0px"
+                : quadMode
+                  ? "2px"
+                  : innerW < 64 || innerH < 44
+                    ? "10px"
+                    : "15px",
               backgroundColor: color,
               color: item.isHiddenGroup
                 ? "var(--md-sys-color-on-tertiary-container)"
                 : item.isRemainder
                   ? "var(--md-sys-color-on-surface)"
                   : "#f4f1f8",
-              border: quadMode
-                ? "1px solid var(--md-sys-color-surface-container-lowest)"
-                : item.isHiddenGroup
-                  ? "1.5px dashed var(--md-sys-color-tertiary)"
-                  : item.isRemainder
-                    ? "1px dashed var(--md-sys-color-outline-variant)"
-                    : "none",
-              boxShadow: isSelected ? "inset 0 0 0 2px #ffffff" : "none",
+              border: pureQuad
+                ? "1.5px solid var(--md-sys-color-surface-container-lowest)"
+                : quadMode
+                  ? "1px solid var(--md-sys-color-surface-container-lowest)"
+                  : item.isHiddenGroup
+                    ? "1.5px dashed var(--md-sys-color-tertiary)"
+                    : item.isRemainder
+                      ? "1px dashed var(--md-sys-color-outline-variant)"
+                      : "none",
+              boxShadow: isSelected
+                ? "inset 0 0 0 2px #ffffff"
+                : isHighlighted
+                  ? "inset 0 0 0 2px var(--md-sys-color-primary)"
+                  : "none",
+              filter: isHighlighted ? "brightness(1.14)" : undefined,
             }}
           >
             {tier === "large" && (

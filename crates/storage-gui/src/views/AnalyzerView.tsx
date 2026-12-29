@@ -42,6 +42,8 @@ import { PillSegmentedControl } from "../components/m3/PillSegmentedControl";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import { WavyProgressLinear } from "../components/m3/WavyProgressLinear";
 import { OpenWithModal } from "../components/modals/OpenWithModal";
+import { DesktopAdvancedTreemap } from "../components/common/DesktopAdvancedTreemap";
+import { DesktopFileThumb } from "../components/common/DesktopMediaIcon";
 import {
   categorizeEntry,
   classifyHiddenOrSystem,
@@ -208,6 +210,8 @@ export function AnalyzerView({
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const [ungroupHidden, setUngroupHidden] = useState(false);
   const [treemapHiddenView, setTreemapHiddenView] = useState(false);
+  const [hoveredPath, setHoveredPath] = useState<string | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
 
   const [entryMeta, setEntryMeta] = useState<EntryMetadataDto | null>(null);
   const [openWithNode, setOpenWithNode] = useState<FsNode | null>(null);
@@ -546,7 +550,7 @@ export function AnalyzerView({
   ]);
 
   const flatSelectableNodes = useMemo(() => {
-    if (viewMode === "treemap" && treemapHiddenView) {
+    if (viewMode === "standard" && treemapHiddenView) {
       return hiddenEntries;
     }
     if (hiddenExpanded && hiddenEntries.length > 0) {
@@ -797,7 +801,7 @@ export function AnalyzerView({
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
-      if (inInput || openWithNode || pendingDelete) {
+      if (inInput || openWithNode || pendingDelete || viewMode === "advanced") {
         if (e.key === "Escape" && openWithNode) setOpenWithNode(null);
         return;
       }
@@ -806,8 +810,6 @@ export function AnalyzerView({
         e.preventDefault();
         if (e.shiftKey) {
           setUngroupHidden((v) => !v);
-        } else if (viewMode === "treemap") {
-          setTreemapHiddenView((v) => !v);
         } else {
           setHiddenExpanded((v) => !v);
         }
@@ -1184,6 +1186,7 @@ export function AnalyzerView({
     const bytes = apparentSize ? node.apparent_bytes : node.allocated_bytes;
     const pct = currentTotalBytes > 0 ? Math.min(100, (bytes / currentTotalBytes) * 100) : 0;
     const isSelected = selectedNode?.path === node.path;
+    const isHovered = hoveredPath === node.path;
     const isChecked = multiSelected.has(node.path);
     const reason = hiddenReasons.get(node.path);
     const artifactBadge = detectBuildArtifactBadge(node, siblingNames);
@@ -1191,6 +1194,8 @@ export function AnalyzerView({
     return (
       <div
         key={node.path}
+        onMouseEnter={() => setHoveredPath(node.path)}
+        onMouseLeave={() => setHoveredPath((cur) => (cur === node.path ? null : cur))}
         onClick={(e) => handleRowSelect(node, e)}
         onDoubleClick={() => {
           if (node.is_dir) {
@@ -1203,7 +1208,7 @@ export function AnalyzerView({
         style={{
           marginLeft: indented ? "14px" : undefined,
           backgroundColor:
-            isSelected || isChecked
+            isSelected || isChecked || isHovered
               ? "var(--md-sys-color-surface-container-high)"
               : indented
                 ? "var(--md-sys-color-surface-container)"
@@ -1212,7 +1217,9 @@ export function AnalyzerView({
             ? "inset 0 0 0 2px var(--md-sys-color-primary)"
             : isChecked
               ? "inset 0 0 0 1.5px var(--md-sys-color-tertiary)"
-              : "none",
+              : isHovered
+                ? "inset 0 0 0 1px var(--md-sys-color-outline-variant)"
+                : "none",
         }}
       >
         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1237,19 +1244,25 @@ export function AnalyzerView({
             <Check size={12} strokeWidth={3} />
           </button>
 
-          <div
-            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-            style={{
-              backgroundColor: node.is_dir
-                ? "var(--md-sys-color-primary-container)"
-                : "var(--md-sys-color-surface-container-highest)",
-              color: node.is_dir
-                ? "var(--md-sys-color-on-primary-container)"
-                : "var(--md-sys-color-on-surface-variant)",
-            }}
-          >
-            <EntryCategoryIcon node={node} dotHiddenNames={dotHiddenNames} />
-          </div>
+          {node.is_dir ? (
+            <div
+              className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+              style={{
+                backgroundColor: "var(--md-sys-color-primary-container)",
+                color: "var(--md-sys-color-on-primary-container)",
+              }}
+            >
+              <EntryCategoryIcon node={node} dotHiddenNames={dotHiddenNames} />
+            </div>
+          ) : (
+            <DesktopFileThumb
+              path={node.path}
+              name={node.name}
+              extension={node.extension}
+              size={32}
+              platform={platform}
+            />
+          )}
 
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -1521,148 +1534,206 @@ export function AnalyzerView({
               value={viewMode}
               onChange={(m) => {
                 setViewMode(m);
-                if (m !== "treemap") setTreemapHiddenView(false);
+                if (m === "advanced") setTreemapHiddenView(false);
               }}
               options={[
-                { value: "table", label: "Table" },
-                { value: "treemap", label: "Treemap" },
+                { value: "standard", label: "Standard" },
+                { value: "advanced", label: "Advanced Map" },
               ]}
             />
           </div>
         </div>
 
-        {/* Explorer Canvas */}
-        <div
-          className={
-            viewMode === "treemap"
-              ? "flex-1 min-h-0 flex flex-col overflow-hidden"
-              : "flex-1 min-h-0 overflow-y-auto pr-1 pb-16"
-          }
-        >
+        {/* Explorer Canvas: Files Table (Top) + Docked Pure-Quad Local Treemap (Bottom) */}
+        <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
           {regularEntries.length === 0 && hiddenEntries.length === 0 ? (
             <EmptyStateCard
               icon={<FolderSearch size={24} />}
               title="No Entries Match Filters"
               message="Try clearing the search bar, switching Flat Files, or clearing the extension filter."
             />
-          ) : viewMode === "treemap" ? (
-            <Treemap
-              nodes={treemapHiddenView ? hiddenEntries : regularEntries}
-              hiddenAggregate={
-                !treemapHiddenView && hiddenEntries.length > 0
-                  ? { count: hiddenEntries.length, bytes: hiddenTotalBytes }
-                  : null
-              }
-              apparentSize={apparentSize}
-              totalParentBytes={treemapHiddenView ? hiddenTotalBytes : currentTotalBytes}
-              selectedPath={selectedNode?.path ?? null}
-              seedHex={seedHex}
-              onSelect={(n) => {
-                setSelectedPath(n.path);
-                onOpenDrawer();
-              }}
-              onOpenDir={(n) => openDirectory(n.path)}
-              onOpenHiddenGroup={() => setTreemapHiddenView(true)}
-              onInspectRemainder={() => {
-                setSortMode("size_desc");
-                setViewMode("table");
-              }}
-            />
           ) : (
-            <div className="space-y-1.5">
-              {/* Pinned Hidden & System Items summary block (always on top regardless of sort) */}
-              {hiddenEntries.length > 0 && (
-                <div
-                  className="rounded-[22px] p-2 space-y-2 mb-2"
-                  style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setHiddenExpanded((v) => !v)}
-                    title="Toggle Hidden & System Items (Ctrl+H)"
-                    className="w-full rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-4 text-left cursor-pointer transition-colors hover:brightness-110"
-                    style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div
-                        className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-                        style={{
-                          backgroundColor: "var(--md-sys-color-tertiary-container)",
-                          color: "var(--md-sys-color-on-tertiary-container)",
-                        }}
+            <>
+              <div
+                ref={tableScrollRef}
+                className="flex-1 min-h-0 overflow-y-auto pr-1 pb-2"
+              >
+                <div className="space-y-1.5">
+                  {/* Pinned Hidden & System Items summary block (always on top regardless of sort) */}
+                  {hiddenEntries.length > 0 && (
+                    <div
+                      className="rounded-[22px] p-2 space-y-2 mb-2"
+                      style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setHiddenExpanded((v) => !v)}
+                        title="Toggle Hidden & System Items (Ctrl+H)"
+                        className="w-full rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-4 text-left cursor-pointer transition-colors hover:brightness-110"
+                        style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
                       >
-                        <EyeOff size={15} />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-semibold">
-                            Hidden &amp; System Items
-                          </span>
-                          <span
-                            className="px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums"
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
                             style={{
-                              backgroundColor: "var(--md-sys-color-surface-container-highest)",
-                              color: "var(--md-sys-color-on-surface-variant)",
+                              backgroundColor: "var(--md-sys-color-tertiary-container)",
+                              color: "var(--md-sys-color-on-tertiary-container)",
                             }}
                           >
-                            {hiddenEntries.length} items
-                          </span>
+                            <EyeOff size={15} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold">
+                                Hidden &amp; System Items
+                              </span>
+                              <span
+                                className="px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums"
+                                style={{
+                                  backgroundColor: "var(--md-sys-color-surface-container-highest)",
+                                  color: "var(--md-sys-color-on-surface-variant)",
+                                }}
+                              >
+                                {hiddenEntries.length} items
+                              </span>
+                            </div>
+                            <div
+                              className="text-[11px] font-mono truncate"
+                              style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                            >
+                              {hiddenEntries
+                                .slice(0, 3)
+                                .map((h) => h.name)
+                                .join(", ")}
+                              {hiddenEntries.length > 3
+                                ? ` +${hiddenEntries.length - 3} more`
+                                : ""}
+                            </div>
+                          </div>
                         </div>
-                        <div
-                          className="text-[11px] font-mono truncate"
-                          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                        >
-                          {hiddenEntries
-                            .slice(0, 3)
-                            .map((h) => h.name)
-                            .join(", ")}
-                          {hiddenEntries.length > 3
-                            ? ` +${hiddenEntries.length - 3} more`
-                            : ""}
-                        </div>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-4 shrink-0">
-                      <div className="hidden sm:flex items-center gap-2 w-32">
-                        <div
-                          className="flex-1 h-2 rounded-full overflow-hidden"
-                          style={{
-                            backgroundColor: "var(--md-sys-color-surface-container-highest)",
-                          }}
-                        >
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${Math.max(2, hiddenPct)}%`,
-                              backgroundColor: "var(--md-sys-color-tertiary)",
-                            }}
-                          />
+                        <div className="flex items-center gap-4 shrink-0">
+                          <div className="hidden sm:flex items-center gap-2 w-32">
+                            <div
+                              className="flex-1 h-2 rounded-full overflow-hidden"
+                              style={{
+                                backgroundColor: "var(--md-sys-color-surface-container-highest)",
+                              }}
+                            >
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${Math.max(2, hiddenPct)}%`,
+                                  backgroundColor: "var(--md-sys-color-tertiary)",
+                                }}
+                              />
+                            </div>
+                            <span
+                              className="w-11 text-right text-[11px] tabular-nums"
+                              style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                            >
+                              {hiddenPct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="w-20 text-right text-sm font-semibold tabular-nums">
+                            {formatBytesIec(hiddenTotalBytes)}
+                          </div>
+                          {hiddenExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                         </div>
-                        <span
-                          className="w-11 text-right text-[11px] tabular-nums"
-                          style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                        >
-                          {hiddenPct.toFixed(1)}%
-                        </span>
-                      </div>
-                      <div className="w-20 text-right text-sm font-semibold tabular-nums">
-                        {formatBytesIec(hiddenTotalBytes)}
-                      </div>
-                      {hiddenExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    </div>
-                  </button>
+                      </button>
 
-                  {hiddenExpanded && (
-                    <div className="space-y-1.5 pb-1">
-                      {hiddenEntries.map((h) => renderEntryRow(h, true))}
+                      {hiddenExpanded && (
+                        <div className="space-y-1.5 pb-1">
+                          {hiddenEntries.map((h) => renderEntryRow(h, true))}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
-              )}
 
-              {regularEntries.map((node) => renderEntryRow(node, false))}
-            </div>
+                  {regularEntries.map((node) => renderEntryRow(node, false))}
+                </div>
+              </div>
+
+              {/* Docked Bottom Pure-Quad Local Treemap */}
+              <div
+                className="shrink-0 rounded-[18px] p-2 flex flex-col gap-1.5"
+                style={{
+                  backgroundColor: "var(--md-sys-color-surface-container-low)",
+                  border: "1px solid var(--md-sys-color-outline-variant)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="text-[11px] font-semibold uppercase tracking-wider shrink-0"
+                      style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                    >
+                      Local Treemap
+                    </span>
+                    <span
+                      className="text-[11px] font-mono truncate"
+                      style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                    >
+                      {treemapHiddenView
+                        ? `${currentDirNode.name} · Hidden Items`
+                        : currentDirNode.path}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {treemapHiddenView && (
+                      <button
+                        type="button"
+                        onClick={() => setTreemapHiddenView(false)}
+                        className="px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer"
+                        style={{
+                          backgroundColor: "var(--md-sys-color-secondary-container)",
+                          color: "var(--md-sys-color-on-secondary-container)",
+                        }}
+                      >
+                        Show all entries
+                      </button>
+                    )}
+                    <span
+                      className="text-[10.5px] hidden sm:inline"
+                      style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                    >
+                      Click to select · Double-click folder to zoom
+                    </span>
+                  </div>
+                </div>
+                <div className="relative w-full h-[196px] xl:h-[228px] overflow-hidden">
+                  <Treemap
+                    nodes={treemapHiddenView ? hiddenEntries : regularEntries}
+                    hiddenAggregate={
+                      !treemapHiddenView && hiddenEntries.length > 0
+                        ? { count: hiddenEntries.length, bytes: hiddenTotalBytes }
+                        : null
+                    }
+                    apparentSize={apparentSize}
+                    totalParentBytes={treemapHiddenView ? hiddenTotalBytes : currentTotalBytes}
+                    selectedPath={selectedNode?.path ?? null}
+                    highlightedPath={hoveredPath}
+                    seedHex={seedHex}
+                    compact
+                    pureQuad
+                    onHover={(n) => setHoveredPath(n?.path ?? null)}
+                    onSelect={(n) => {
+                      setSelectedPath(n.path);
+                      onOpenDrawer();
+                    }}
+                    onOpenDir={(n) => openDirectory(n.path)}
+                    onOpenHiddenGroup={() => setTreemapHiddenView(true)}
+                    onInspectRemainder={() => {
+                      setSortMode("size_desc");
+                      tableScrollRef.current?.scrollTo({
+                        top: tableScrollRef.current.scrollHeight,
+                        behavior: "smooth",
+                      });
+                    }}
+                  />
+                </div>
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -2074,6 +2145,29 @@ export function AnalyzerView({
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => void handleDeleteConfirmed()}
       />
+
+      {viewMode === "advanced" && (
+        <DesktopAdvancedTreemap
+          platform={platform}
+          rootPath={report.tree.path}
+          currentNode={currentDirNode}
+          apparentSize={apparentSize}
+          unaccountedBytes={Math.max(0, report.unaccounted_bytes ?? 0)}
+          isAtRoot={currentDirNode.path === report.tree.path}
+          onNavigateDir={(p) => openDirectory(p)}
+          onOpenFile={(node) => {
+            void api
+              .openPathDefault(node.path)
+              .catch(() => setOpenWithNode(node));
+          }}
+          onRevealPath={(p) => {
+            void api
+              .revealInFileManager(p)
+              .catch((e) => onNotify("error", String(e)));
+          }}
+          onExit={() => setViewMode("standard")}
+        />
+      )}
 
       {uacPromptModal}
     </div>

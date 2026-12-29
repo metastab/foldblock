@@ -26,6 +26,7 @@ import {
   RiskPill,
 } from "../components/common/UiPrimitives";
 import { RightDrawer } from "../components/layout/RightDrawer";
+import { DesktopFileThumb } from "../components/common/DesktopMediaIcon";
 import { MorphingLoader } from "../components/m3/MorphingLoader";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import { WavyProgressLinear } from "../components/m3/WavyProgressLinear";
@@ -376,6 +377,14 @@ export function CleanupView({
           >
             <Check size={14} strokeWidth={3} />
           </div>
+          {/\.(exe|msi|appimage|deb|rpm|pkg\.tar\.zst)$/i.test(item.path) && (
+            <DesktopFileThumb
+              path={item.path}
+              name={item.path.split(/[\\/]/).pop() ?? item.path}
+              size={30}
+              platform={platform}
+            />
+          )}
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span

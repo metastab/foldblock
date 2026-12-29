@@ -498,16 +498,18 @@ jobs:
             # Foldblock `${{ github.ref_name }}`
 
             ### Highlights
-            - **Android:** Added fullscreen WinDirStat-style Advanced Treemap mode, Recent Files on Overview, and app/APK icons.
-            - **Android:** Added lazy media thumbnails, custom file-format icons, and the in-app Changelog bottom sheet.
-            - **Desktop (Windows / Linux):** No desktop changes in this release.
+            - **Desktop (Windows / Linux):** Added fullscreen WinDirStat-style **Advanced Map** (`<canvas>`) with folder borders, file-class quads, leaf quad budgeting, hover tooltips, double-click zoom, and `Esc` exit.
+            - **Desktop (Windows / Linux):** Docked pure-quad (`0px` radius) **Local Treemap** below the Files table in **Standard** mode with hover/selection sync, and replaced `Table | Treemap` with `Standard | Advanced Map`.
+            - **Desktop (Windows / Linux):** Added noise-filtered **Recent** files on Overview, lazy media thumbnails (with video play badges), custom color-coded format icons, cached app/installer icons, and the animated `75vh` **View changelog** sheet in Settings.
+            - **Android:** Switched CI release signing to a persistent keystore with SHA-256 verification and added certificate mismatch detection to APK inspection.
 
             ### Fixes & Improvements
-            - Fixed the Cleanup tab freeze on Android and added animated feedback to Refresh and Check for Updates buttons.
-            - Removed the redundant "Public storage only" top banner from Analyzer and Cleanup tabs.
+            - Added offscreen base `<canvas>` caching in Desktop Advanced Map so hover and selection outlines redraw instantly on large drives (~850k+ files).
+            - Piggybacked top-20 Recent file collection directly onto the existing `start_analyze` scan tree (zero second disk walk) and kept `ScanReport` schema unchanged.
+            - Hardened Windows icon extraction (`ExtractAssociatedIcon` + batched `DisplayIcon` registry caching) with env-var path passing, `CREATE_NO_WINDOW`, and clippy-safe helpers.
 
             ### Upgrade Notes
-            > **Note:** If you are upgrading from an older Android APK signed with a different keystore, uninstall the previous version once before installing this release.
+            > **Note:** `v0.5.1` is signed with Foldblock's persistent Android release keystore. If you are upgrading from an older APK (`v0.4.7` or earlier), uninstall the previous version once to complete the signing migration—future updates will install seamlessly in place.
 
             ---
 
@@ -533,4 +535,4 @@ jobs:
 
             ### Verification & Changelog
             - Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
-            - **Full Changelog:** https://github.com/metastab/foldblock/compare/v0.4.5...${{ github.ref_name }}
+            - **Full Changelog:** https://github.com/metastab/foldblock/compare/v0.4.7...${{ github.ref_name }}

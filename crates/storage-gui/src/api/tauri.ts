@@ -129,6 +129,17 @@ export const api = {
   openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
   readSystemThemeSeed: () => invoke<string | null>("read_system_theme_seed"),
   readSystemThemeInfo: () => invoke<ThemeSeedInfo | null>("read_system_theme_info"),
+  getDesktopRecentFiles: (limit?: number) =>
+    invoke<import("./types").DesktopRecentFile[]>("get_desktop_recent_files", {
+      limit: limit ?? 20,
+    }),
+  getDesktopMediaThumbnail: (path: string, isVideo: boolean) =>
+    invoke<string | null>("get_desktop_media_thumbnail", { path, isVideo }),
+  getDesktopFileIcon: (path: string) =>
+    invoke<string | null>("get_desktop_file_icon", { path }),
+  getDesktopAppIcon: (appId: string, desktopFiles: string[]) =>
+    invoke<string | null>("get_desktop_app_icon", { appId, desktopFiles }),
+  openPathDefault: (path: string) => invoke<void>("open_path_default", { path }),
   submitPolkitAuth: (requestId: number, password: string | null) =>
     invoke<boolean>("submit_polkit_auth", { requestId, password }),
 

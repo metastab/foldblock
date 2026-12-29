@@ -80,6 +80,11 @@ pub struct GuiState {
     pub analyze_cache: Mutex<HashMap<String, ScanReport>>,
     pub active_scan: Mutex<Option<Arc<ScanProgressCounters>>>,
     pub active_cleanup_scan: Mutex<Option<Arc<ScanProgressCounters>>>,
+    #[cfg(not(target_os = "android"))]
+    pub desktop_recent:
+        Mutex<HashMap<String, Vec<storage_core::analyzer::recent::DesktopRecentFile>>>,
+    #[cfg(not(target_os = "android"))]
+    pub media_cache: crate::desktop_media::DesktopMediaCache,
     #[cfg(target_os = "linux")]
     pub polkit_broker: Arc<PolkitAuthBroker>,
 }
@@ -1903,6 +1908,21 @@ pub async fn start_analyze(
         },
     );
 
+    #[cfg(not(target_os = "android"))]
+    {
+        let root_key = report.root.clone();
+        let tree_snapshot = report.tree.clone();
+        let recent = tokio::task::spawn_blocking(move || {
+            storage_core::analyzer::recent::collect_desktop_recent_files(
+                &tree_snapshot,
+                storage_core::analyzer::recent::MAX_DESKTOP_RECENT_FILES,
+            )
+        })
+        .await
+        .unwrap_or_default();
+        state.desktop_recent.lock().await.insert(root_key, recent);
+    }
+
     state
         .analyze_cache
         .lock()
@@ -3068,6 +3088,114 @@ pub async fn android_get_recent_files(
     {
         let _ = (state, limit);
         serde_json::to_value(Vec::<serde_json::Value>::new()).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn get_desktop_recent_files(
+    state: State<'_, GuiState>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let cap = limit
+            .unwrap_or(storage_core::analyzer::recent::MAX_DESKTOP_RECENT_FILES)
+            .clamp(1, storage_core::analyzer::recent::MAX_DESKTOP_RECENT_FILES);
+        let lists: Vec<Vec<storage_core::analyzer::recent::DesktopRecentFile>> = state
+            .desktop_recent
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        let merged = tokio::task::spawn_blocking(move || {
+            let mut items =
+                storage_core::analyzer::recent::merge_desktop_recent_files(lists, cap * 2);
+            items.retain(|it| Path::new(&it.path).is_file());
+            items.truncate(cap);
+            items
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        serde_json::to_value(merged).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, limit);
+        serde_json::to_value(Vec::<serde_json::Value>::new()).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn get_desktop_media_thumbnail(
+    state: State<'_, GuiState>,
+    path: String,
+    is_video: bool,
+) -> Result<Option<String>, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(
+            crate::desktop_media::get_media_thumbnail_cached(&state.media_cache, &path, is_video)
+                .await,
+        )
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, path, is_video);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn get_desktop_file_icon(
+    state: State<'_, GuiState>,
+    path: String,
+) -> Result<Option<String>, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(crate::desktop_media::get_file_icon_cached(&state.media_cache, &path).await)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, path);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn get_desktop_app_icon(
+    state: State<'_, GuiState>,
+    app_id: String,
+    desktop_files: Vec<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(
+            crate::desktop_media::get_app_icon_cached(&state.media_cache, &app_id, &desktop_files)
+                .await,
+        )
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, app_id, desktop_files);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn open_path_default(path: String) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        tokio::task::spawn_blocking(move || {
+            crate::desktop_media::open_path_default(Path::new(&path))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        Err("open_path_default is not supported on Android.".to_string())
     }
 }
 

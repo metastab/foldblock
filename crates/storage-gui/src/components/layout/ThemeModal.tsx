@@ -1,8 +1,9 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowUpRight, RefreshCw, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, History, RefreshCw, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/tauri";
 import type { UpdateCheckResult } from "../../api/types";
+import { DesktopChangelogSheet } from "../modals/DesktopChangelogSheet";
 import {
   THEME_MOOD_PRESETS,
   normalizeHex,
@@ -62,6 +63,7 @@ export function ThemeModal({
   );
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [changelogOpen, setChangelogOpen] = useState(false);
 
   useEffect(() => {
     setSourceName((cur) =>
@@ -178,6 +180,7 @@ export function ThemeModal({
   const motionMode = motionModeFromPref(prefs.reducedMotionOverride);
 
   return (
+    <>
     <AnimatePresence>
       {open && (
         <motion.div
@@ -523,34 +526,47 @@ export function ThemeModal({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {updateStatus?.update_available && updateStatus.release_url && (
+              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  {updateStatus?.update_available && updateStatus.release_url && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReleasePage?.(updateStatus.release_url!)}
+                      className="h-8 px-3 rounded-full inline-flex items-center gap-1 text-xs font-medium cursor-pointer transition-colors hover:brightness-110"
+                      style={{
+                        backgroundColor: "var(--md-sys-color-primary-container)",
+                        color: "var(--md-sys-color-on-primary-container)",
+                      }}
+                    >
+                      <span>Release</span>
+                      <ArrowUpRight size={12} />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onOpenReleasePage?.(updateStatus.release_url!)}
-                    className="h-8 px-3 rounded-full inline-flex items-center gap-1 text-xs font-medium cursor-pointer transition-colors hover:brightness-110"
+                    onClick={() => onCheckForUpdates?.()}
+                    disabled={checkingUpdates || updateStatus?.source === "disabled"}
+                    className="h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors hover:bg-[var(--md-sys-color-surface-container-high)] disabled:opacity-55"
                     style={{
-                      backgroundColor: "var(--md-sys-color-primary-container)",
-                      color: "var(--md-sys-color-on-primary-container)",
+                      backgroundColor: "var(--md-sys-color-surface-container)",
+                      color: "var(--md-sys-color-on-surface)",
+                      border: "1px solid var(--md-sys-color-outline-variant)",
                     }}
                   >
-                    <span>Release</span>
-                    <ArrowUpRight size={12} />
+                    <RefreshCw size={12} className={checkingUpdates ? "animate-spin" : ""} />
+                    <span>Check for updates</span>
                   </button>
-                )}
+                </div>
                 <button
                   type="button"
-                  onClick={() => onCheckForUpdates?.()}
-                  disabled={checkingUpdates || updateStatus?.source === "disabled"}
-                  className="h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors hover:bg-[var(--md-sys-color-surface-container-high)] disabled:opacity-55"
+                  onClick={() => setChangelogOpen(true)}
+                  className="h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]"
                   style={{
-                    backgroundColor: "var(--md-sys-color-surface-container)",
-                    color: "var(--md-sys-color-on-surface)",
-                    border: "1px solid var(--md-sys-color-outline-variant)",
+                    color: "var(--md-sys-color-on-surface-variant)",
                   }}
                 >
-                  <RefreshCw size={12} className={checkingUpdates ? "animate-spin" : ""} />
-                  <span>Check for updates</span>
+                  <History size={12} />
+                  <span>View changelog</span>
                 </button>
               </div>
             </div>
@@ -558,5 +574,10 @@ export function ThemeModal({
         </motion.div>
       )}
     </AnimatePresence>
+    <DesktopChangelogSheet
+      open={changelogOpen}
+      onClose={() => setChangelogOpen(false)}
+    />
+    </>
   );
 }

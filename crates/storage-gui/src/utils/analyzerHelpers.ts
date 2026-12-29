@@ -2,7 +2,7 @@ import { api } from "../api/tauri";
 import type { ExtensionStat, FsNode } from "../api/types";
 
 export type AnalyzerSortMode = "size_desc" | "size_asc" | "name" | "items" | "mtime";
-export type AnalyzerViewMode = "table" | "treemap";
+export type AnalyzerViewMode = "standard" | "advanced";
 export type ExtensionScope = "folder" | "mount";
 
 const SYSTEM_MOUNT_ROOT_NAMES = new Set([
@@ -315,16 +315,22 @@ const UI_PREFS_KEY = "storagemgr.gui.ui.v1";
 export function loadUiPrefs(): PersistentUiPrefs {
   const defaults: PersistentUiPrefs = {
     sortMode: "size_desc",
-    viewMode: "table",
+    viewMode: "standard",
     extScope: "folder",
   };
   try {
     const raw = localStorage.getItem(UI_PREFS_KEY);
     if (!raw) return defaults;
-    const p = JSON.parse(raw) as Partial<PersistentUiPrefs>;
+    const p = JSON.parse(raw) as Partial<{
+      sortMode: AnalyzerSortMode;
+      viewMode: string;
+      extScope: ExtensionScope;
+    }>;
+    const viewMode: AnalyzerViewMode =
+      p.viewMode === "advanced" ? "advanced" : "standard";
     return {
       sortMode: p.sortMode ?? defaults.sortMode,
-      viewMode: p.viewMode ?? defaults.viewMode,
+      viewMode,
       extScope: p.extScope ?? defaults.extScope,
     };
   } catch {
