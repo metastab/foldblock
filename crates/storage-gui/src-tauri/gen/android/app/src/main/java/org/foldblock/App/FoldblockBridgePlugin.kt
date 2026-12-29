@@ -41,6 +41,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 @InvokeArg
@@ -367,12 +368,32 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Suppress("DEPRECATION")
+    private fun getSigningCertSha256(info: PackageInfo): String? {
+        return try {
+            val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val si = info.signingInfo ?: return null
+                val signers = if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+                signers?.firstOrNull()?.toByteArray()
+            } else {
+                info.signatures?.firstOrNull()?.toByteArray()
+            } ?: return null
+            val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
+            digest.joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun getInstalledPkgInfo(pm: PackageManager, packageName: String): PackageInfo? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                val flags = PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
             } else {
-                pm.getPackageInfo(packageName, 0)
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
             }
         } catch (_: PackageManager.NameNotFoundException) {
             null
@@ -385,9 +406,12 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
     private fun getArchivePkgInfo(pm: PackageManager, path: String): PackageInfo? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0))
+                val flags = PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(flags))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
             } else {
-                pm.getPackageArchiveInfo(path, 0)
+                pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
             }
         } catch (_: Exception) {
             null
@@ -413,15 +437,24 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
                     val archive = getArchivePkgInfo(pm, rawPath) ?: continue
                     val pkgName = archive.packageName ?: continue
                     val apkVer = getPkgVersionCode(archive)
+                    val apkCert = getSigningCertSha256(archive)
                     val installed = getInstalledPkgInfo(pm, pkgName)
 
                     val obj = JSObject().apply {
                         put("path", rawPath)
                         put("packageName", pkgName)
                         put("versionCode", apkVer)
+                        put("apkCertSha256", apkCert)
                         if (installed != null) {
                             val instVer = getPkgVersionCode(installed)
+                            val instCert = getSigningCertSha256(installed)
+                            val signatureMismatch = apkCert != null && instCert != null && apkCert != instCert
                             put("installedVersionCode", instVer)
+                            put("installedCertSha256", instCert)
+                            put("signatureMismatch", signatureMismatch)
+                            if (signatureMismatch) {
+                                put("updateHint", "Uninstall once to complete signing migration")
+                            }
                             val status = when {
                                 apkVer == instVer -> "already_installed"
                                 apkVer < instVer -> "older_version"
@@ -430,6 +463,8 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
                             put("status", status)
                         } else {
                             put("installedVersionCode", null)
+                            put("installedCertSha256", null)
+                            put("signatureMismatch", false)
                             put("status", "not_installed")
                         }
                     }

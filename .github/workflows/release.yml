@@ -375,6 +375,28 @@ jobs:
           npm ci
           npm run build
 
+      - name: Prepare persistent Android release keystore
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          if [ -z "${ANDROID_KEY_BASE64}" ] || [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASSWORD}" ]; then
+            echo "ERROR: Persistent Android signing secrets (ANDROID_KEY_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are required." >&2
+            echo "Refusing to generate an ephemeral keystore because that causes INSTALL_FAILED_UPDATE_INCOMPATIBLE on user devices." >&2
+            exit 1
+          fi
+          STORE_PASS="${ANDROID_STORE_PASSWORD:-$ANDROID_KEY_PASSWORD}"
+          KEYSTORE_PATH="${RUNNER_TEMP}/foldblock-release.keystore"
+          echo "${ANDROID_KEY_BASE64}" | base64 -d > "${KEYSTORE_PATH}"
+          cat > crates/storage-gui/src-tauri/gen/android/keystore.properties <<EOF
+          storeFile=${KEYSTORE_PATH}
+          storePassword=${STORE_PASS}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+
       - name: Build arm64 Android APK
         working-directory: crates/storage-gui
         run: |
@@ -384,31 +406,49 @@ jobs:
           export NDK_HOME="${SDK_DIR}/ndk/27.2.12479018"
           npx tauri android build --apk --target aarch64 --ci
 
-      - name: Collect, sign (if unsigned), & hash Android APK
+      - name: Collect, verify signature, & hash Android APK
+        env:
+          ANDROID_EXPECTED_SHA256: ${{ secrets.ANDROID_EXPECTED_SHA256 }}
         run: |
           VER="${{ steps.ver.outputs.version }}"
           OUT_NAME="Foldblock-android-${VER}-arm64.apk"
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="${SDK_DIR}/build-tools/36.0.0/apksigner"
           mkdir -p dist
           APK_SRC=$(find crates/storage-gui/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
           if [ -z "${APK_SRC}" ]; then
             echo "Android APK not found!" >&2
             exit 1
           fi
-          cp "${APK_SRC}" "dist/${OUT_NAME}"
           if [[ "${APK_SRC}" == *unsigned*.apk ]]; then
-            KEYSTORE="${RUNNER_TEMP}/foldblock-sideload.keystore"
-            rm -f "${KEYSTORE}"
-            keytool -genkeypair -v -keystore "${KEYSTORE}" -alias foldblock \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass android -keypass android -dname "CN=Foldblock Sideload,O=Foldblock"
-            "${SDK_DIR}/build-tools/36.0.0/zipalign" -f -p 4 "dist/${OUT_NAME}" "dist/${OUT_NAME}.aligned"
-            "${SDK_DIR}/build-tools/36.0.0/apksigner" sign \
-              --ks "${KEYSTORE}" --ks-pass pass:android --key-pass pass:android \
-              --out "dist/${OUT_NAME}" "dist/${OUT_NAME}.aligned"
-            rm -f "dist/${OUT_NAME}.aligned" "${KEYSTORE}"
+            echo "ERROR: Built APK is unsigned (${APK_SRC}). Check keystore.properties and build.gradle.kts release signingConfig." >&2
+            exit 1
+          fi
+          cp "${APK_SRC}" "dist/${OUT_NAME}"
+          CERT_INFO=$("${APKSIGNER}" verify --print-certs "dist/${OUT_NAME}")
+          echo "${CERT_INFO}"
+          ACTUAL_SHA256=$(echo "${CERT_INFO}" | awk -F': ' '/Signer #1 certificate SHA-256 digest/{print tolower($2); exit}' | tr -d ':[:space:]')
+          if [ -z "${ACTUAL_SHA256}" ]; then
+            echo "ERROR: Could not extract Signer #1 SHA-256 digest from ${OUT_NAME}." >&2
+            exit 1
+          fi
+          echo "Actual APK Signer SHA-256: ${ACTUAL_SHA256}"
+          if [ -z "${ANDROID_EXPECTED_SHA256}" ]; then
+            echo "ERROR: ANDROID_EXPECTED_SHA256 secret is not configured. Refusing to publish unverified APK." >&2
+            exit 1
+          fi
+          EXPECTED_SHA256=$(echo "${ANDROID_EXPECTED_SHA256}" | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')
+          if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+            echo "ERROR: APK signature mismatch! Expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}." >&2
+            exit 1
           fi
           (cd dist && sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256")
+
+      - name: Clean up temporary Android keystore
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/foldblock-release.keystore"
+          rm -f crates/storage-gui/src-tauri/gen/android/keystore.properties
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v7

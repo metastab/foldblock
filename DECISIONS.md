@@ -61,5 +61,22 @@
 - **Offline `Changelog` bottom sheet:** Added `androidChangelog.ts` (bundled newest-first release notes with summary bullets and detailed descriptions) and `AndroidChangelogSheet.tsx` (`75vh` height, `280ms` smooth bottom-to-top slide animation, backdrop fade, dismiss via `×`, backdrop tap, or hardware back button) triggered by `View changelog` below `Check for updates` in `Settings`.
 - **Top banner cleanup:** Removed the redundant top `"Public storage only"` / `"Public shared storage"` info banners from `Analyzer` and `Cleanup`, keeping the non-root explanation cleanly inside `Settings` and `Overview`.
 
+## 10. Android APK Update Conflict Diagnosis & Persistent Release Signing
+- **Device & package diagnostics (OPPO A38 / `CPH2579`, `IZJJGAINF6HYPR8T`):**
+  - Only user profile `UserInfo{0:Rahul Rudra:4c13}` exists (no secondary/work/clone profile conflict).
+  - Installed package: `org.foldblock.App`, `versionCode=4005`, `versionName=0.4.5`, `PackageSignatures{a3814e3 version:3, signatures:[34f45c9a]}`.
+  - `adb install -r Foldblock-android-0.4.7-arm64.apk` failed with: `INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package org.foldblock.App signatures do not match newer version; ignoring!`.
+- **Certificate comparison (APK v2 signing block):**
+  - `Foldblock-android-0.4.5-arm64.apk`: `package=org.foldblock.App`, `versionCode=4005`, `versionName=0.4.5`, valid from `2026-12-28 12:46:04 UTC`, X.509 SHA-256 = `3df70b56c064713c35a5e20003a7aaab0f0f874527b7a48f6b1ef0eb697edf45`.
+  - `Foldblock-android-0.4.7-arm64.apk`: `package=org.foldblock.App`, `versionCode=4007`, `versionName=0.4.7`, valid from `2026-12-29 01:48:12 UTC`, X.509 SHA-256 = `9aec83b4058840064a7f00e7a87942297f528a390c975a0c8bd8ac968c408cf9`.
+- **Root cause:** `.github/workflows/release.yml` generated a brand-new ephemeral RSA keystore (`keytool -genkeypair ... -dname "CN=Foldblock Sideload,O=Foldblock"`) on every CI run and deleted it immediately afterward. `versionCode` properly incremented (`4005` -> `4007`).
+- **Fixes applied (strictly Android-scoped, zero Linux/Windows changes):**
+  - `crates/storage-gui/src-tauri/gen/android/app/build.gradle.kts`: Added `signingConfigs.create("release")` reading `keystore.properties` (with `enableV2Signing = true` and `enableV3Signing = true`) and assigned it to `buildTypes.getByName("release")` when configured.
+  - `.github/workflows/release.yml`: Replaced ephemeral `keytool -genkeypair` with persistent keystore decoding from GitHub Secrets (`ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, optional `ANDROID_STORE_PASSWORD`), added a fail-fast `apksigner verify --print-certs` SHA-256 check against `ANDROID_EXPECTED_SHA256`, and added an `if: always()` cleanup step to remove the temporary keystore and `keystore.properties`.
+  - `crates/storage-gui/src-tauri/tauri.conf.json`: Added `bundle.android.debugApplicationIdSuffix: ".debug"` so debug builds never collide with release installs.
+  - `.gitignore`: Added `*.jks`, `*.keystore`, and `crates/storage-gui/src-tauri/gen/android/keystore.properties`.
+  - `crates/storage-gui/src-tauri/gen/android/app/src/main/java/org/foldblock/App/FoldblockBridgePlugin.kt`: Enhanced `inspectApks` to read signing certificates (`GET_SIGNING_CERTIFICATES` on API 28+, `GET_SIGNATURES` fallback) and report `apkCertSha256`, `installedCertSha256`, `signatureMismatch`, and `updateHint` (`"Uninstall once to complete signing migration"`).
+
+
 
 

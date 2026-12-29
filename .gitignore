@@ -6,3 +6,6 @@
 /packaging/*.pkg.tar*
 /crates/storage-gui/node_modules/
 /crates/storage-gui/dist/
+*.jks
+*.keystore
+crates/storage-gui/src-tauri/gen/android/keystore.properties

@@ -38,6 +38,9 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
