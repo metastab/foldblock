@@ -28,9 +28,9 @@ export const FILE_CLASS_PALETTE: Record<FileClassId, FileClassMeta> = {
 
 export const RESTRICTED_QUAD_COLOR = "#2D313A";
 
-const VIDEO_EXTS = new Set(["mp4", "mkv", "mov", "avi", "webm"]);
-const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "heic"]);
-const AUDIO_EXTS = new Set(["mp3", "m4a", "flac", "wav", "ogg"]);
+const VIDEO_EXTS = new Set(["mp4", "mkv", "mov", "avi", "webm", "3gp"]);
+const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "heic", "bmp", "svg"]);
+const AUDIO_EXTS = new Set(["mp3", "m4a", "flac", "wav", "ogg", "aac", "opus"]);
 const DOC_EXTS = new Set([
   "pdf",
   "docx",

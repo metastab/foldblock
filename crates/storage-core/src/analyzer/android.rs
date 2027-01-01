@@ -77,19 +77,28 @@ fn meta_mtime_millis(meta: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// Filters out noise entries from the Overview `Recent Files` feed.
+/// Filters out noise entries from the Overview `Recent` carousel.
+/// Excludes dotfiles, files inside any hidden dot-directory, cache directories,
+/// temp/log/backup/`.nomedia` files, and zero-byte entries.
 pub fn is_recent_noise(rel_lower: &str, name_lower: &str, size_bytes: u64) -> bool {
-    if size_bytes == 0 {
+    if size_bytes == 0 || name_lower.is_empty() {
         return true;
     }
-    if rel_lower.contains("/.thumbnails/") || rel_lower.starts_with(".thumbnails/") {
+    if name_lower.starts_with('.') {
+        return true;
+    }
+    if rel_lower
+        .split('/')
+        .any(|seg| !seg.is_empty() && (seg.starts_with('.') || seg == "cache"))
+    {
         return true;
     }
     if name_lower == ".nomedia"
-        || name_lower.starts_with(".trashed-")
-        || name_lower.starts_with(".pending-")
         || name_lower.ends_with(".tmp")
+        || name_lower.ends_with(".temp")
+        || name_lower.ends_with(".log")
         || name_lower.ends_with(".bak")
+        || name_lower.ends_with(".nomedia")
     {
         return true;
     }
@@ -572,13 +581,26 @@ mod tests {
     fn recent_files_filters_noise_and_keeps_valid_entries() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("DCIM/.thumbnails")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("App/cache")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("App/Cache")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("App/.cache")).unwrap();
+        std::fs::create_dir_all(tmp.path().join(".hiddenDir")).unwrap();
         std::fs::create_dir_all(tmp.path().join("Download")).unwrap();
         std::fs::write(tmp.path().join("DCIM/.thumbnails/t1.jpg"), b"thumb").unwrap();
+        std::fs::write(tmp.path().join("App/cache/c1.bin"), b"cache").unwrap();
+        std::fs::write(tmp.path().join("App/Cache/c2.bin"), b"cache2").unwrap();
+        std::fs::write(tmp.path().join("App/.cache/c3.bin"), b"cache3").unwrap();
+        std::fs::write(tmp.path().join(".hiddenDir/secret.png"), b"hidden").unwrap();
+        std::fs::write(tmp.path().join("Download/.dotfile.txt"), b"dot").unwrap();
+        std::fs::write(tmp.path().join("Download/.nomedia"), b"nm").unwrap();
         std::fs::write(tmp.path().join("Download/.trashed-123-a.jpg"), b"trashed").unwrap();
         std::fs::write(tmp.path().join("Download/.pending-456-b.mp4"), b"pending").unwrap();
         std::fs::write(tmp.path().join("Download/empty.txt"), b"").unwrap();
         std::fs::write(tmp.path().join("Download/cache.tmp"), b"temp").unwrap();
+        std::fs::write(tmp.path().join("Download/work.temp"), b"temp2").unwrap();
+        std::fs::write(tmp.path().join("Download/app.log"), b"log").unwrap();
         std::fs::write(tmp.path().join("Download/old.bak"), b"bak").unwrap();
+        std::fs::write(tmp.path().join("Download/notes.nomedia"), b"nm2").unwrap();
         std::fs::write(tmp.path().join("Download/report.pdf"), b"%PDF-1.4").unwrap();
         std::fs::write(tmp.path().join("DCIM/photo.jpg"), vec![1u8; 1024]).unwrap();
 

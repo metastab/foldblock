@@ -498,18 +498,17 @@ jobs:
             # Foldblock `${{ github.ref_name }}`
 
             ### Highlights
-            - **Desktop (Windows / Linux):** Added fullscreen WinDirStat-style **Advanced Map** (`<canvas>`) with folder borders, file-class quads, leaf quad budgeting, hover tooltips, double-click zoom, and `Esc` exit.
-            - **Desktop (Windows / Linux):** Docked pure-quad (`0px` radius) **Local Treemap** below the Files table in **Standard** mode with hover/selection sync, and replaced `Table | Treemap` with `Standard | Advanced Map`.
-            - **Desktop (Windows / Linux):** Added noise-filtered **Recent** files on Overview, lazy media thumbnails (with video play badges), custom color-coded format icons, cached app/installer icons, and the animated `75vh` **View changelog** sheet in Settings.
-            - **Android:** Switched CI release signing to a persistent keystore with SHA-256 verification and added certificate mismatch detection to APK inspection.
+            - **Android:** Redesigned the `Overview` landing page with a top pill search bar (`≡` left, `🔍` right) and swipe-to-dismiss left navigation drawer, removing the bottom navigation bar to reclaim vertical space.
+            - **Android:** Added instant filename/extension search over the cached scan index, horizontally scrollable square (`~30vw`) **Recent** carousel (up to 20 items), and a clamped-scale 6-category pure-quad **Categories** treemap (`Downloads`, `Images`, `Videos`, `Audio`, `Documents`, `Apps`).
+            - **Desktop (Windows / Linux):** No desktop changes in this release.
 
             ### Fixes & Improvements
-            - Added offscreen base `<canvas>` caching in Desktop Advanced Map so hover and selection outlines redraw instantly on large drives (~850k+ files).
-            - Piggybacked top-20 Recent file collection directly onto the existing `start_analyze` scan tree (zero second disk walk) and kept `ScanReport` schema unchanged.
-            - Hardened Windows icon extraction (`ExtractAssociatedIcon` + batched `DisplayIcon` registry caching) with env-var path passing, `CREATE_NO_WINDOW`, and clippy-safe helpers.
+            - Snapped Android storage headers up to marketed flash tiers (`32 GB`–`2 TB`), absorbing the OS/partition rounding delta into `Restricted / System / App` while keeping `Free` space untouched and honest.
+            - Hardened the Android `Recent` noise filter to exclude all dotfiles, hidden dot-directories, `cache`/`Cache`/`.cache` dirs, `*.tmp`/`*.temp`/`*.log`/`*.bak`/`*.nomedia`, and `0 B` files.
+            - Removed the `"Public storage only"` banner and `"Open Shared Storage Analyzer"` button from Android `Overview`, and extracted a shared file action sheet (`Open`, `Share`, `Reveal in Analyzer`, `Delete`) with instant UI sync after deletion.
 
             ### Upgrade Notes
-            > **Note:** `v0.5.1` is signed with Foldblock's persistent Android release keystore. If you are upgrading from an older APK (`v0.4.7` or earlier), uninstall the previous version once to complete the signing migration—future updates will install seamlessly in place.
+            > **Note:** Signed with Foldblock's persistent Android release keystore. If you are already on `v0.5.1`, this update installs seamlessly in place; if upgrading from `v0.4.7` or earlier, uninstall once to complete signing migration.
 
             ---
 
@@ -535,4 +534,4 @@ jobs:
 
             ### Verification & Changelog
             - Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
-            - **Full Changelog:** https://github.com/metastab/foldblock/compare/v0.4.7...${{ github.ref_name }}
+            - **Full Changelog:** https://github.com/metastab/foldblock/compare/v0.5.1...${{ github.ref_name }}

@@ -90,6 +90,7 @@ interface AndroidFileThumbProps {
   name: string;
   extension?: string | null;
   size?: number;
+  fill?: boolean;
 }
 
 export function AndroidFileThumb({
@@ -97,6 +98,7 @@ export function AndroidFileThumb({
   name,
   extension,
   size = 38,
+  fill = false,
 }: AndroidFileThumbProps) {
   const media = isMediaPreviewable(name, extension);
   const iconMeta = classifyFileIconKind(name, extension);
@@ -128,15 +130,17 @@ export function AndroidFileThumb({
   }, [media.isVideo, media.previewable, path, visible]);
 
   const showImg = media.previewable && thumbUri && !failed;
-  const glyphSize = Math.max(14, Math.round(size * 0.46));
+  const glyphSize = fill ? 30 : Math.max(14, Math.round(size * 0.46));
 
   return (
     <span
       ref={ref}
-      className="relative rounded-xl shrink-0 flex items-center justify-center overflow-hidden"
+      className={`relative shrink-0 flex items-center justify-center overflow-hidden ${
+        fill ? "w-full h-full" : "rounded-xl"
+      }`}
       style={{
-        width: size,
-        height: size,
+        width: fill ? "100%" : size,
+        height: fill ? "100%" : size,
         backgroundColor: showImg ? "var(--md-sys-color-surface-container-highest)" : iconMeta.bg,
         color: iconMeta.fg,
       }}
@@ -152,15 +156,19 @@ export function AndroidFileThumb({
           />
           {media.isVideo && (
             <span
-              className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded-full flex items-center justify-center"
+              className={`absolute w-5 h-5 rounded-full flex items-center justify-center ${
+                fill ? "top-1.5 right-1.5" : "bottom-0.5 right-0.5 w-4 h-4"
+              }`}
               style={{ backgroundColor: "rgba(0,0,0,0.68)", color: "#fff" }}
             >
-              <Play size={8} fill="currentColor" />
+              <Play size={fill ? 9 : 8} fill="currentColor" />
             </span>
           )}
         </>
       ) : (
-        renderCustomVector(iconMeta.kind, glyphSize)
+        <span className={fill ? "pb-6 flex items-center justify-center" : "flex items-center justify-center"}>
+          {renderCustomVector(iconMeta.kind, glyphSize)}
+        </span>
       )}
     </span>
   );

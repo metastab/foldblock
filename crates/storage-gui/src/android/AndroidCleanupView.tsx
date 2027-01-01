@@ -30,6 +30,7 @@ interface AndroidCleanupViewProps {
   cache: AndroidCleanupCache;
   onUpdateCache: Dispatch<SetStateAction<AndroidCleanupCache>>;
   onCountChange: (count: number) => void;
+  scrollToAppCachesSignal?: number;
   onNotify: (kind: "success" | "error", text: string) => void;
   onRegisterBackHandler?: (fn: (() => boolean) | null) => void;
 }
@@ -45,6 +46,7 @@ export function AndroidCleanupView({
   cache,
   onUpdateCache,
   onCountChange,
+  scrollToAppCachesSignal = 0,
   onNotify,
   onRegisterBackHandler,
 }: AndroidCleanupViewProps) {
@@ -54,6 +56,19 @@ export function AndroidCleanupView({
   const [loadingJunk, setLoadingJunk] = useState(junkReport === null);
   const [expandedCats, setExpandedCats] = useState<Set<string>>(new Set());
   const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
+  const appCachesAnchorRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollSignalRef = useRef(0);
+
+  useEffect(() => {
+    if (scrollToAppCachesSignal <= 0 || scrollToAppCachesSignal === lastScrollSignalRef.current) {
+      return;
+    }
+    lastScrollSignalRef.current = scrollToAppCachesSignal;
+    const timer = window.setTimeout(() => {
+      appCachesAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [scrollToAppCachesSignal]);
 
   const [scanningDups, setScanningDups] = useState(false);
   const [dupMinSize, setDupMinSize] = useState<number>(DEFAULT_DUP_MIN_BYTES);
@@ -627,13 +642,15 @@ export function AndroidCleanupView({
         />
 
         {/* Read-Only App Caches Card (directly inside Cleanup — no new bottom-nav tab) */}
-        <AndroidAppCachesCard
-          cachedData={appCaches}
-          onDataChange={handleAppCachesChange}
-          refreshSignal={appCachesRefresh}
-          onNotify={onNotify}
-          onRegisterBackHandler={onRegisterBackHandler}
-        />
+        <div ref={appCachesAnchorRef} className="scroll-mt-2">
+          <AndroidAppCachesCard
+            cachedData={appCaches}
+            onDataChange={handleAppCachesChange}
+            refreshSignal={appCachesRefresh}
+            onNotify={onNotify}
+            onRegisterBackHandler={onRegisterBackHandler}
+          />
+        </div>
       </div>
 
       {selectedSummary.paths.length > 0 && (

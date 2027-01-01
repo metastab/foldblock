@@ -8,6 +8,29 @@ export interface AndroidChangelogEntry {
 /** Bundled offline release notes for Foldblock Android (newest first). */
 export const ANDROID_CHANGELOG: AndroidChangelogEntry[] = [
   {
+    version: "v0.5.3",
+    date: "Jan 1, 2027",
+    summary: [
+      "Redesigned landing page: removed bottom nav bar and added top pill search bar + left slide-out drawer.",
+      "Added instant real-time file search over the cached scan index with lazy thumbnails and file actions.",
+      "Rounded storage header up to marketed flash tiers (e.g., 128 GB) while keeping Free space honest and untouched.",
+      "Redesigned Recent into a horizontally scrollable square (~30vw) carousel with stricter dotfile/cache filtering.",
+      "Added clamped-scale 6-category pure-quad treemap (Downloads, Images, Videos, Audio, Documents, Apps).",
+    ],
+    details:
+      "Removed the bottom navigation bar to reclaim vertical space and introduced a full-width top search bar pill (`≡` left, `Search files...`, `🔍` right) with a swipe-to-dismiss left navigation drawer and an instant search overlay querying the cached in-memory scan index. Cleaned up Overview by removing the \"Public storage only\" banner and analyzer launch button, snapping total storage up to standard marketed flash tiers (32 GB–2 TB) while absorbing the rounding delta into Restricted / System / App. Upgraded Recent to up to 20 square 30vw cards with stricter filtering against dotfiles, hidden dot-directories, cache dirs, and temp/log/backup/.nomedia files. Added a 6-category pure-quad treemap using [0.3, 1.0] clamped weights with real byte sizes and tap-to-browse filtered lists (or deep-link to App Caches for Apps).",
+  },
+  {
+    version: "v0.5.1",
+    date: "Dec 29, 2026",
+    summary: [
+      "Switched Android CI release signing to a persistent keystore with SHA-256 verification.",
+      "Added signing certificate mismatch detection to APK inspection.",
+    ],
+    details:
+      "Replaced ephemeral CI keystores with persistent release signing so future APK updates install seamlessly in place without signature conflicts. Desktop (Windows & Linux) also received UI v2 & Advanced Treemap in this release.",
+  },
+  {
     version: "v0.4.7",
     date: "Dec 29, 2026",
     summary: [

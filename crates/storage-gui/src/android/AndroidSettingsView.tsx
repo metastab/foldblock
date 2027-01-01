@@ -111,7 +111,7 @@ export function AndroidSettingsView({
           <div className="min-w-0">
             <h2 className="text-sm font-semibold">Updates</h2>
             <p className="text-[11px]" style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-              Current version: v{updateStatus?.current_version ?? "0.4.7"}
+              Current version: v{updateStatus?.current_version ?? "0.5.3"}
             </p>
           </div>
           <button
