@@ -12,6 +12,7 @@ import {
 type AppSortKey = "cache" | "data" | "total";
 
 interface AndroidAppCachesCardProps {
+  active?: boolean;
   cachedData: AndroidAppCachesResponse | null;
   onDataChange: (next: AndroidAppCachesResponse) => void;
   refreshSignal: number;
@@ -26,13 +27,14 @@ function appTotalBytes(app: AndroidAppCacheEntry): number {
 }
 
 export function AndroidAppCachesCard({
+  active = true,
   cachedData,
   onDataChange,
   refreshSignal,
   onNotify,
   onRegisterBackHandler,
 }: AndroidAppCachesCardProps) {
-  const [loading, setLoading] = useState(cachedData === null);
+  const [loading, setLoading] = useState(active && cachedData === null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [allApps, setAllApps] = useState<AndroidAppCacheEntry[] | null>(null);
   const [loadingAll, setLoadingAll] = useState(false);
@@ -70,6 +72,7 @@ export function AndroidAppCachesCard({
   useEffect(() => {
     const refreshRequested = refreshSignal !== lastRefreshSignalRef.current;
     lastRefreshSignalRef.current = refreshSignal;
+    if (!active && !refreshRequested) return;
     if (!refreshRequested && cachedData !== null) {
       setLoading(false);
       return;
@@ -89,7 +92,7 @@ export function AndroidAppCachesCard({
       window.cancelAnimationFrame(raf);
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [cachedData, loadPreview, refreshSignal]);
+  }, [active, cachedData, loadPreview, refreshSignal]);
 
   // Re-check Usage Access when returning from Android Settings (only if not granted yet).
   useEffect(() => {
@@ -346,6 +349,7 @@ export function AndroidAppCachesCard({
 
       {sheetOpen && (
         <div
+          data-swipe-block="true"
           className="fixed inset-0 z-50 flex flex-col justify-end"
           style={{ backgroundColor: "rgba(0, 0, 0, 0.45)" }}
           onClick={() => setSheetOpen(false)}

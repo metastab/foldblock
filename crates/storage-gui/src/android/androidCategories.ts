@@ -5,6 +5,7 @@ import {
   nodeIsRestricted,
   normalizePosixPath,
   type AndroidAppCachesResponse,
+  type AndroidMediaStoreOverview,
 } from "./androidHelpers";
 
 const DECIMAL_GB = 1_000_000_000;
@@ -115,12 +116,12 @@ export interface AndroidCategoryMeta {
 }
 
 export const ANDROID_CATEGORIES: readonly AndroidCategoryMeta[] = [
-  { id: "downloads", label: "Downloads", color: "#F97316", iconBg: "rgba(0,0,0,0.22)" },
-  { id: "images", label: "Images", color: "#10B981", iconBg: "rgba(0,0,0,0.22)" },
-  { id: "videos", label: "Videos", color: "#4F46E5", iconBg: "rgba(0,0,0,0.22)" },
-  { id: "audio", label: "Audio", color: "#9333EA", iconBg: "rgba(0,0,0,0.22)" },
-  { id: "documents", label: "Documents", color: "#F59E0B", iconBg: "rgba(0,0,0,0.22)" },
-  { id: "apps", label: "Apps", color: "#0EA5E9", iconBg: "rgba(0,0,0,0.22)" },
+  { id: "downloads", label: "Downloads", color: "#C85A17", iconBg: "rgba(0,0,0,0.24)" },
+  { id: "images", label: "Images", color: "#0F8A64", iconBg: "rgba(0,0,0,0.24)" },
+  { id: "videos", label: "Videos", color: "#3B3E9E", iconBg: "rgba(0,0,0,0.24)" },
+  { id: "audio", label: "Audio", color: "#6D2FA3", iconBg: "rgba(0,0,0,0.24)" },
+  { id: "documents", label: "Documents", color: "#B57C14", iconBg: "rgba(0,0,0,0.24)" },
+  { id: "apps", label: "Apps", color: "#0E7B9F", iconBg: "rgba(0,0,0,0.24)" },
 ] as const;
 
 const CAT_IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "heic", "bmp", "svg"]);
@@ -282,6 +283,7 @@ export function computeClampedCategoryEntries(
   index: AndroidScanFileIndex,
   hasScan: boolean,
   appsSummary: AndroidAppCachesResponse | null,
+  liveMediaStore?: AndroidMediaStoreOverview | null,
 ): AndroidCategoryEntry[] {
   const appsHasSizes = Boolean(appsSummary?.hasUsageStats && appsSummary?.statsSupported);
   const appsTotalBytes = appsHasSizes
@@ -307,16 +309,29 @@ export function computeClampedCategoryEntries(
             : "Tap to inspect",
         };
       }
+      const liveStat = liveMediaStore?.categories?.[meta.id];
+      const useLive = liveStat !== undefined && liveStat !== null;
       const list = index.byCategory[meta.id];
+      const realBytes = useLive
+        ? liveStat.bytes
+        : hasScan
+          ? index.categoryBytes[meta.id]
+          : null;
+      const fileCount = useLive
+        ? liveStat.count
+        : hasScan
+          ? list.length
+          : null;
       return {
         id: meta.id,
         label: meta.label,
         color: meta.color,
-        realBytes: hasScan ? index.categoryBytes[meta.id] : null,
-        fileCount: hasScan ? list.length : null,
-        subtitle: hasScan
-          ? `${list.length.toLocaleString()} ${list.length === 1 ? "file" : "files"}`
-          : "Tap to scan",
+        realBytes,
+        fileCount,
+        subtitle:
+          fileCount !== null
+            ? `${fileCount.toLocaleString()} ${fileCount === 1 ? "file" : "files"}`
+            : "Tap to scan",
       };
     });
 

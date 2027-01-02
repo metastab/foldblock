@@ -136,11 +136,12 @@ export function AndroidFileThumb({
     <span
       ref={ref}
       className={`relative shrink-0 flex items-center justify-center overflow-hidden ${
-        fill ? "w-full h-full" : "rounded-xl"
+        fill ? "w-full h-full" : ""
       }`}
       style={{
         width: fill ? "100%" : size,
         height: fill ? "100%" : size,
+        borderRadius: "0px",
         backgroundColor: showImg ? "var(--md-sys-color-surface-container-highest)" : iconMeta.bg,
         color: iconMeta.fg,
       }}
@@ -156,10 +157,14 @@ export function AndroidFileThumb({
           />
           {media.isVideo && (
             <span
-              className={`absolute w-5 h-5 rounded-full flex items-center justify-center ${
+              className={`absolute w-5 h-5 flex items-center justify-center ${
                 fill ? "top-1.5 right-1.5" : "bottom-0.5 right-0.5 w-4 h-4"
               }`}
-              style={{ backgroundColor: "rgba(0,0,0,0.68)", color: "#fff" }}
+              style={{
+                borderRadius: "0px",
+                backgroundColor: "rgba(0,0,0,0.78)",
+                color: "#fff",
+              }}
             >
               <Play size={fill ? 9 : 8} fill="currentColor" />
             </span>
@@ -272,12 +277,13 @@ export function AndroidApkIcon({
   return (
     <span
       ref={ref}
-      className="rounded-lg shrink-0 flex items-center justify-center overflow-hidden"
+      className="shrink-0 flex items-center justify-center overflow-hidden"
       style={{
         width: size,
         height: size,
-        backgroundColor: dataUri && !failed ? "transparent" : "rgba(16,185,129,0.20)",
-        color: "#34D399",
+        borderRadius: "0px",
+        backgroundColor: dataUri && !failed ? "transparent" : "#0E7454",
+        color: "#FFFFFF",
       }}
     >
       {dataUri && !failed ? (

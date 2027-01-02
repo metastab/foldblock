@@ -12,6 +12,8 @@ import type { AndroidTabId } from "./androidHelpers";
 
 interface AndroidNavDrawerProps {
   open: boolean;
+  /** Live left-edge swipe pull progress in `[0, 1]` while dragging closed → open, or `null` when idle. */
+  dragProgress?: number | null;
   activeTab: AndroidTabId;
   cleanupCount: number;
   version: string;
@@ -30,6 +32,7 @@ const DRAWER_ITEMS: { id: AndroidTabId; label: string; icon: typeof HardDrive }[
 
 export function AndroidNavDrawer({
   open,
+  dragProgress = null,
   activeTab,
   cleanupCount,
   version,
@@ -41,7 +44,9 @@ export function AndroidNavDrawer({
   const [rendered, setRendered] = useState(open);
   const [visible, setVisible] = useState(false);
   const [dragOffsetX, setDragOffsetX] = useState(0);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
+
+  const isEdgeDragging = dragProgress !== null && dragProgress > 0 && !open;
 
   useEffect(() => {
     if (open) {
@@ -56,12 +61,12 @@ export function AndroidNavDrawer({
     return () => window.clearTimeout(timer);
   }, [open]);
 
-  if (!rendered) return null;
+  if (!rendered && !isEdgeDragging) return null;
 
   const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     const t = e.touches[0];
     if (!t) return;
-    touchStartRef.current = { x: t.clientX, y: t.clientY };
+    touchStartRef.current = { x: t.clientX, y: t.clientY, t: performance.now() };
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLElement>) => {
@@ -71,12 +76,16 @@ export function AndroidNavDrawer({
     const dx = t.clientX - start.x;
     const dy = Math.abs(t.clientY - start.y);
     if (dx < 0 && Math.abs(dx) > dy) {
-      setDragOffsetX(Math.max(-280, dx));
+      setDragOffsetX(Math.max(-300, dx));
     }
   };
 
-  const handleTouchEnd = () => {
-    const shouldClose = dragOffsetX < -72;
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    const changed = e.changedTouches[0];
+    const dt = start ? Math.max(1, performance.now() - start.t) : 1000;
+    const vx = start && changed ? (changed.clientX - start.x) / dt : 0;
+    const shouldClose = dragOffsetX < -72 || vx < -0.45;
     touchStartRef.current = null;
     setDragOffsetX(0);
     if (shouldClose) {
@@ -84,16 +93,34 @@ export function AndroidNavDrawer({
     }
   };
 
-  const translateStyle = visible
-    ? `translateX(${dragOffsetX}px)`
-    : "translateX(-100%)";
+  let translateStyle: string;
+  let backdropOpacity: number;
+  let disableTransition = false;
+
+  if (isEdgeDragging) {
+    const p = Math.max(0, Math.min(1, dragProgress ?? 0));
+    translateStyle = `translateX(${((p - 1) * 100).toFixed(2)}%)`;
+    backdropOpacity = p;
+    disableTransition = true;
+  } else if (visible) {
+    const pctClose = Math.max(0, Math.min(1, -dragOffsetX / 280));
+    translateStyle = `translateX(${dragOffsetX}px)`;
+    backdropOpacity = 1 - pctClose;
+    disableTransition = dragOffsetX !== 0;
+  } else {
+    translateStyle = "translateX(-100%)";
+    backdropOpacity = 0;
+  }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex transition-opacity duration-[240ms] ease-out"
+      data-swipe-block="true"
+      className="fixed inset-0 z-50 flex"
       style={{
         backgroundColor: "rgba(0, 0, 0, 0.54)",
-        opacity: visible ? 1 : 0,
+        opacity: backdropOpacity,
+        transition: disableTransition ? "none" : "opacity 240ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+        pointerEvents: isEdgeDragging ? "none" : "auto",
       }}
       onClick={onClose}
       role="dialog"
@@ -107,10 +134,10 @@ export function AndroidNavDrawer({
           paddingTop: "max(1rem, env(safe-area-inset-top))",
           paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))",
           transform: translateStyle,
-          transition:
-            dragOffsetX === 0
-              ? "transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1)"
-              : "none",
+          willChange: "transform",
+          transition: disableTransition
+            ? "none"
+            : "transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1)",
         }}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={handleTouchStart}

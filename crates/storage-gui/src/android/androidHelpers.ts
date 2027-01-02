@@ -136,6 +136,53 @@ export interface AndroidRecentFile {
   extension: string | null;
 }
 
+export interface AndroidMediaStoreCategoryStat {
+  bytes: number;
+  count: number;
+}
+
+export interface AndroidMediaStoreOverview {
+  recentFiles: AndroidRecentFile[];
+  categories: {
+    downloads: AndroidMediaStoreCategoryStat;
+    images: AndroidMediaStoreCategoryStat;
+    videos: AndroidMediaStoreCategoryStat;
+    audio: AndroidMediaStoreCategoryStat;
+    documents: AndroidMediaStoreCategoryStat;
+  };
+  queriedAtMs: number;
+}
+
+/**
+ * Truncates long strings in the middle so both the leading context and trailing
+ * suffix/extension remain legible (e.g. `IMG2027...4528.jpg`, `Foldblock...arm64.apk`).
+ */
+export function middleTruncate(text: string, maxChars: number): string {
+  if (!text) return "";
+  if (maxChars <= 5 || text.length <= maxChars) return text;
+  const ellipsis = "...";
+  const budget = maxChars - ellipsis.length;
+
+  // Preserve file extension cleanly when present (dot after index 0, ext <= 8 chars).
+  const lastSlash = text.lastIndexOf("/");
+  const lastDot = text.lastIndexOf(".");
+  if (lastDot > lastSlash + 1 && lastDot > 0) {
+    const ext = text.slice(lastDot);
+    if (ext.length <= 9 && ext.length + 3 < budget) {
+      const idealTail = Math.min(ext.length + 4, budget - 4);
+      const tailLen = Math.max(ext.length, idealTail);
+      const headLen = budget - tailLen;
+      if (headLen >= 2) {
+        return `${text.slice(0, headLen)}${ellipsis}${text.slice(text.length - tailLen)}`;
+      }
+    }
+  }
+
+  const headLen = Math.ceil(budget * 0.56);
+  const tailLen = Math.max(1, budget - headLen);
+  return `${text.slice(0, headLen)}${ellipsis}${text.slice(text.length - tailLen)}`;
+}
+
 export function normalizePosixPath(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed === "/") return "/";

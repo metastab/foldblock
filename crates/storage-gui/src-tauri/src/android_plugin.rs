@@ -342,3 +342,58 @@ pub fn get_media_thumbnail<R: Runtime>(
         .map_err(|e| e.to_string())?;
     Ok(resp.data_uri)
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidMediaStoreRecentItem {
+    pub path: String,
+    pub name: String,
+    pub parent_folder: String,
+    pub size_bytes: u64,
+    pub modified_epoch_ms: u64,
+    pub extension: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidMediaStoreCategoryStat {
+    pub bytes: u64,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidMediaStoreCategories {
+    pub downloads: AndroidMediaStoreCategoryStat,
+    pub images: AndroidMediaStoreCategoryStat,
+    pub videos: AndroidMediaStoreCategoryStat,
+    pub audio: AndroidMediaStoreCategoryStat,
+    pub documents: AndroidMediaStoreCategoryStat,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidMediaStoreOverview {
+    #[serde(default)]
+    pub recent_files: Vec<AndroidMediaStoreRecentItem>,
+    #[serde(default)]
+    pub categories: AndroidMediaStoreCategories,
+    #[serde(default)]
+    pub queried_at_ms: u64,
+}
+
+pub fn get_media_store_overview<R: Runtime>(
+    app: &AppHandle<R>,
+    limit: i32,
+) -> Result<AndroidMediaStoreOverview, String> {
+    let bridge = app
+        .try_state::<AndroidBridge<R>>()
+        .ok_or_else(|| "Android bridge plugin unavailable".to_string())?;
+    bridge
+        .0
+        .run_mobile_plugin::<AndroidMediaStoreOverview>(
+            "getMediaStoreOverview",
+            LimitPayload { limit },
+        )
+        .map_err(|e| e.to_string())
+}

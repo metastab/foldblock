@@ -9,7 +9,7 @@ import {
   type AndroidActionableFile,
   AndroidFileActionSheet,
 } from "./AndroidFileActionSheet";
-import { formatBytesDecimalOrIec } from "./androidHelpers";
+import { formatBytesDecimalOrIec, middleTruncate } from "./androidHelpers";
 import { AndroidFileThumb } from "./AndroidMediaIcon";
 
 interface AndroidSearchOverlayProps {
@@ -215,16 +215,18 @@ export function AndroidSearchOverlay({
                     size={40}
                   />
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="text-xs font-medium truncate">{item.name}</div>
+                    <div className="text-xs font-medium whitespace-nowrap overflow-hidden">
+                      {middleTruncate(item.name, 30)}
+                    </div>
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span
-                        className="text-[10px] px-1.5 py-0.5 rounded-full truncate max-w-[190px]"
+                        className="text-[10px] px-1.5 py-0.5 rounded-full whitespace-nowrap overflow-hidden max-w-[190px]"
                         style={{
                           backgroundColor: "var(--md-sys-color-surface-container-highest)",
                           color: "var(--md-sys-color-on-surface-variant)",
                         }}
                       >
-                        {item.parentFolder}
+                        {middleTruncate(item.parentFolder, 28)}
                       </span>
                     </div>
                   </div>

@@ -1923,6 +1923,28 @@ pub async fn start_analyze(
         state.desktop_recent.lock().await.insert(root_key, recent);
     }
 
+    #[cfg(target_os = "android")]
+    {
+        let cancelled = report
+            .fallback_reason
+            .as_deref()
+            .is_some_and(|r| r.to_ascii_lowercase().contains("cancelled"));
+        if !cancelled {
+            use tauri::Manager;
+            if let Ok(dir) = app.path().app_data_dir() {
+                let snap_path = dir.join("scan_snapshot.bin");
+                let report_clone = report.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    storage_core::analyzer::android_snapshot::save_scan_snapshot(
+                        &snap_path,
+                        &report_clone,
+                    )
+                })
+                .await;
+            }
+        }
+    }
+
     state
         .analyze_cache
         .lock()
@@ -3088,6 +3110,64 @@ pub async fn android_get_recent_files(
     {
         let _ = (state, limit);
         serde_json::to_value(Vec::<serde_json::Value>::new()).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_load_scan_snapshot(
+    app: AppHandle,
+    state: State<'_, GuiState>,
+) -> Result<Option<ScanReport>, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let Ok(dir) = app.path().app_data_dir() else {
+            return Ok(None);
+        };
+        let snap_path = dir.join("scan_snapshot.bin");
+        let loaded = tokio::task::spawn_blocking(move || {
+            storage_core::analyzer::android_snapshot::load_scan_snapshot(&snap_path)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+        if let Some(ref report) = loaded {
+            let cache_key = format!("{}:{}:", report.root, report.one_file_system);
+            state
+                .analyze_cache
+                .lock()
+                .await
+                .insert(cache_key, report.clone());
+        }
+        Ok(loaded)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, state);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn android_get_media_store_overview(
+    app: AppHandle,
+    limit: Option<i32>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let cap = limit.unwrap_or(20).clamp(1, 50);
+        let overview = tokio::task::spawn_blocking(move || {
+            crate::android_plugin::get_media_store_overview(&app, cap)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        serde_json::to_value(overview).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, limit);
+        Ok(serde_json::Value::Null)
     }
 }
 

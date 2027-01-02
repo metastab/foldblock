@@ -600,6 +600,7 @@ export function AndroidAdvancedTreemap({
 
   return (
     <div
+      data-swipe-block="true"
       className="fixed inset-0 z-40 flex flex-col overflow-hidden"
       style={{
         backgroundColor: "#0C0E12",

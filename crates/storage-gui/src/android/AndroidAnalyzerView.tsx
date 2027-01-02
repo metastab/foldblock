@@ -25,6 +25,7 @@ import {
   formatBytesDecimalOrIec,
   formatCalmDeleteError,
   isProtectedAndroidPath,
+  middleTruncate,
   nodeIsRestricted,
   type AndroidStorageSummary,
 } from "./androidHelpers";
@@ -36,6 +37,7 @@ interface AndroidAnalyzerViewProps {
   summary: AndroidStorageSummary | null;
   seedHex: string;
   autoScanSignal: number;
+  bgSyncing?: boolean;
   requestedPath?: string | null;
   onClearRequestedPath?: () => void;
   onNotify: (kind: "success" | "error", text: string) => void;
@@ -59,6 +61,7 @@ export function AndroidAnalyzerView({
   summary,
   seedHex,
   autoScanSignal,
+  bgSyncing = false,
   requestedPath,
   onClearRequestedPath,
   onNotify,
@@ -346,15 +349,22 @@ export function AndroidAnalyzerView({
                 color: "var(--md-sys-color-on-surface)",
               }}
             >
-              <RefreshCw size={13} />
-              <span>{report ? "Rescan" : "Scan"}</span>
+              {bgSyncing ? (
+                <MorphingLoader size={16} label="Syncing storage" />
+              ) : (
+                <RefreshCw size={13} />
+              )}
+              <span>{bgSyncing ? "Syncing" : report ? "Rescan" : "Scan"}</span>
             </button>
           )}
         </div>
 
         {/* Breadcrumb chips */}
         {breadcrumbs.length > 0 && (
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
+          <div
+            data-horizontal-scroll="true"
+            className="flex items-center gap-1 overflow-x-auto pb-0.5"
+          >
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
               return (
@@ -513,8 +523,9 @@ export function AndroidAnalyzerView({
                           />
                         ) : (
                           <span
-                            className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center"
+                            className="w-9 h-9 shrink-0 flex items-center justify-center"
                             style={{
+                              borderRadius: "0px",
                               backgroundColor: restricted
                                 ? "var(--md-sys-color-surface-container-highest)"
                                 : "var(--md-sys-color-primary-container)",
@@ -528,8 +539,8 @@ export function AndroidAnalyzerView({
                         )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[13.5px] font-medium truncate">
-                              {node.name}
+                            <span className="text-[13.5px] font-medium whitespace-nowrap overflow-hidden">
+                              {middleTruncate(node.name, 26)}
                             </span>
                             {restricted && (
                               <span
@@ -580,12 +591,16 @@ export function AndroidAnalyzerView({
 
                     {!restricted && (
                       <div
-                        className="h-1.5 w-full rounded-full overflow-hidden"
-                        style={{ backgroundColor: "var(--md-sys-color-surface-container-highest)" }}
+                        className="h-1.5 w-full overflow-hidden"
+                        style={{
+                          borderRadius: "0px",
+                          backgroundColor: "var(--md-sys-color-surface-container-highest)",
+                        }}
                       >
                         <div
-                          className="h-full rounded-full"
+                          className="h-full"
                           style={{
+                            borderRadius: "0px",
                             width: `${Math.max(pct > 0 ? 1.5 : 0, pct)}%`,
                             backgroundColor: "var(--md-sys-color-primary)",
                           }}
@@ -603,6 +618,7 @@ export function AndroidAnalyzerView({
       {/* Tap / Long-Press Action Bottom Sheet */}
       {sheetNode && (
         <div
+          data-swipe-block="true"
           className="fixed inset-0 z-50 flex items-end justify-center"
           style={{ backgroundColor: "rgba(0,0,0,0.52)" }}
           onClick={() => {
@@ -620,7 +636,9 @@ export function AndroidAnalyzerView({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-base font-semibold truncate">{sheetNode.name}</div>
+                <div className="text-base font-semibold whitespace-nowrap overflow-hidden">
+                  {middleTruncate(sheetNode.name, 28)}
+                </div>
                 <div
                   className="text-[11px] font-mono break-all mt-0.5"
                   style={{ color: "var(--md-sys-color-on-surface-variant)" }}

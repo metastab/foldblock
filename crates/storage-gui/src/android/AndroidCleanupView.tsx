@@ -21,12 +21,14 @@ import {
   type AndroidJunkCategory,
   formatBytesDecimalOrIec,
   formatCalmDeleteError,
+  middleTruncate,
 } from "./androidHelpers";
 
 const DEFAULT_DUP_MIN_BYTES = 50 * 1024;
 const CATEGORY_PAGE_SIZE = 50;
 
 interface AndroidCleanupViewProps {
+  active?: boolean;
   cache: AndroidCleanupCache;
   onUpdateCache: Dispatch<SetStateAction<AndroidCleanupCache>>;
   onCountChange: (count: number) => void;
@@ -43,6 +45,7 @@ function shortPath(fullPath: string): string {
 }
 
 export function AndroidCleanupView({
+  active = true,
   cache,
   onUpdateCache,
   onCountChange,
@@ -53,7 +56,7 @@ export function AndroidCleanupView({
   const { junkReport, dupReport, appCaches, selectedJunkPaths, selectedDupPaths, keepByHash } =
     cache;
 
-  const [loadingJunk, setLoadingJunk] = useState(junkReport === null);
+  const [loadingJunk, setLoadingJunk] = useState(active && junkReport === null);
   const [expandedCats, setExpandedCats] = useState<Set<string>>(new Set());
   const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
   const appCachesAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -123,6 +126,7 @@ export function AndroidCleanupView({
   // Render Cleanup tab shell immediately (0ms), deferring initial scan past first paint.
   // Skip re-scanning when switching back to Cleanup with cached results already present.
   useEffect(() => {
+    if (!active) return;
     if (junkReport !== null) {
       setLoadingJunk(false);
       return;
@@ -141,7 +145,7 @@ export function AndroidCleanupView({
       window.cancelAnimationFrame(raf);
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [junkReport, scanJunk]);
+  }, [active, junkReport, scanJunk]);
 
   // Update Cleanup bottom-nav badge with total actionable junk + duplicate copies.
   useEffect(() => {
@@ -560,8 +564,8 @@ export function AndroidCleanupView({
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-[11px] font-medium truncate">
-                                  {item.name}
+                                <span className="text-[11px] font-medium whitespace-nowrap overflow-hidden">
+                                  {middleTruncate(item.name, 26)}
                                 </span>
                                 {item.badge && (
                                   <span
@@ -584,10 +588,10 @@ export function AndroidCleanupView({
                                 )}
                               </div>
                               <div
-                                className="text-[10px] font-mono truncate"
+                                className="text-[10px] font-mono whitespace-nowrap overflow-hidden"
                                 style={{ color: "var(--md-sys-color-on-surface-variant)" }}
                               >
-                                {shortPath(item.path)}
+                                {middleTruncate(shortPath(item.path), 36)}
                               </div>
                             </div>
                             <span className="text-[11px] font-medium tabular-nums shrink-0">
@@ -644,6 +648,7 @@ export function AndroidCleanupView({
         {/* Read-Only App Caches Card (directly inside Cleanup — no new bottom-nav tab) */}
         <div ref={appCachesAnchorRef} className="scroll-mt-2">
           <AndroidAppCachesCard
+            active={active}
             cachedData={appCaches}
             onDataChange={handleAppCachesChange}
             refreshSignal={appCachesRefresh}

@@ -123,7 +123,7 @@ export function App() {
       setUpdateStatus(next);
     } catch (err) {
       setUpdateStatus((prev) => ({
-        current_version: prev?.current_version ?? "0.5.3",
+        current_version: prev?.current_version ?? "0.6.0",
         latest_version: null,
         release_url: null,
         update_available: false,

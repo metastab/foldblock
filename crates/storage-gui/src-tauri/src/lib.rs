@@ -71,6 +71,8 @@ pub fn run() {
             commands::android_get_apk_icon,
             commands::android_get_media_thumbnail,
             commands::android_get_recent_files,
+            commands::android_load_scan_snapshot,
+            commands::android_get_media_store_overview,
             commands::get_desktop_recent_files,
             commands::get_desktop_media_thumbnail,
             commands::get_desktop_file_icon,

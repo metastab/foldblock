@@ -46,15 +46,16 @@ export function AndroidChangelogSheet({
 
   return (
     <div
+      data-swipe-block="true"
       className="fixed inset-0 z-50 flex flex-col justify-end transition-opacity duration-[280ms] ease-out"
       style={{
-        backgroundColor: "rgba(0, 0, 0, 0.52)",
+        backgroundColor: "rgba(0, 0, 0, 0.56)",
         opacity: visible ? 1 : 0,
       }}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Changelog"
+      aria-label="What's New"
     >
       <div
         className="w-full rounded-t-[28px] flex flex-col overflow-hidden shadow-2xl"
@@ -68,35 +69,40 @@ export function AndroidChangelogSheet({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="shrink-0 px-5 pt-3 pb-3 flex items-center justify-between gap-2">
+        <div className="shrink-0 px-5 pt-4 pb-3.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <History size={18} style={{ color: "var(--md-sys-color-primary)" }} />
-            <h2 className="text-base font-semibold">Changelog</h2>
+            <History size={20} style={{ color: "var(--md-sys-color-primary)" }} />
+            <h2 className="text-[19px] font-bold tracking-tight">What&apos;s New</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close changelog"
-            className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+            className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
             style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
           >
-            <X size={15} />
+            <X size={16} />
           </button>
         </div>
 
         <div
-          className="flex-1 min-h-0 overflow-y-auto px-5 pb-4 pt-1 space-y-4"
+          className="flex-1 min-h-0 overflow-y-auto px-4 pb-6 pt-3 space-y-4"
           style={{ borderTop: "1px solid var(--md-sys-color-outline-variant)" }}
         >
-          {ANDROID_CHANGELOG.map((entry) => (
+          {ANDROID_CHANGELOG.map((entry, entryIdx) => (
             <article
               key={entry.version}
-              className="rounded-[22px] p-4 space-y-3"
-              style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
+              className="rounded-[24px] p-5 space-y-3"
+              style={{
+                backgroundColor:
+                  entryIdx === 0
+                    ? "var(--md-sys-color-surface-container-high)"
+                    : "var(--md-sys-color-surface-container)",
+              }}
             >
               <div className="flex items-center justify-between gap-2">
                 <span
-                  className="px-2.5 py-0.5 rounded-full text-xs font-semibold tabular-nums"
+                  className="px-3 py-1 rounded-full text-[13px] font-bold tracking-tight tabular-nums"
                   style={{
                     backgroundColor: "var(--md-sys-color-primary-container)",
                     color: "var(--md-sys-color-on-primary-container)",
@@ -105,44 +111,38 @@ export function AndroidChangelogSheet({
                   {entry.version}
                 </span>
                 <span
-                  className="text-[11px]"
+                  className="text-[12.5px] font-medium"
                   style={{ color: "var(--md-sys-color-on-surface-variant)" }}
                 >
                   {entry.date}
                 </span>
               </div>
 
-              <div className="space-y-1.5">
-                <div
-                  className="text-[10.5px] font-semibold uppercase tracking-wide"
-                  style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                >
-                  Summary
-                </div>
-                <ul className="list-disc pl-4 space-y-1 text-xs leading-relaxed">
-                  {entry.summary.map((bullet, idx) => (
-                    <li key={idx}>{bullet}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div
-                className="pt-2.5 space-y-1"
-                style={{ borderTop: "1px solid var(--md-sys-color-outline-variant)" }}
+              <h3
+                className="text-[16px] font-semibold tracking-tight leading-snug"
+                style={{ color: "var(--md-sys-color-on-surface)" }}
               >
-                <div
-                  className="text-[10.5px] font-semibold uppercase tracking-wide"
-                  style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                >
-                  Details
-                </div>
-                <p
-                  className="text-[11.5px] leading-relaxed"
-                  style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                >
-                  {entry.details}
-                </p>
-              </div>
+                {entry.headline}
+              </h3>
+
+              <ul className="space-y-2.5 pt-0.5">
+                {entry.changes.map((bullet, idx) => (
+                  <li
+                    key={idx}
+                    className="flex items-start gap-2.5 text-[14.5px] font-normal leading-[1.55] tracking-[-0.005em]"
+                    style={{ color: "var(--md-sys-color-on-surface)" }}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 shrink-0 mt-[9px]"
+                      style={{
+                        borderRadius: "0px",
+                        backgroundColor: "var(--md-sys-color-primary)",
+                      }}
+                    />
+                    <span>{bullet}</span>
+                  </li>
+                ))}
+              </ul>
             </article>
           ))}
         </div>

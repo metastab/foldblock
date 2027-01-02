@@ -6,6 +6,7 @@ import {
   ANDROID_PRIMARY_ROOT,
   type AndroidDuplicateReport,
   formatBytesDecimalOrIec,
+  middleTruncate,
 } from "./androidHelpers";
 
 const THRESHOLD_OPTIONS = [
@@ -199,7 +200,9 @@ export function AndroidDuplicatesSection({
                   className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold truncate">{group.files[0]?.name}</div>
+                    <div className="text-xs font-semibold whitespace-nowrap overflow-hidden">
+                      {middleTruncate(group.files[0]?.name ?? "", 28)}
+                    </div>
                     <div
                       className="text-[11px] tabular-nums"
                       style={{ color: "var(--md-sys-color-on-surface-variant)" }}
@@ -273,13 +276,15 @@ export function AndroidDuplicatesSection({
                               >
                                 {isKept ? "Keep" : file.locationLabel}
                               </span>
-                              <span className="text-[11px] font-medium truncate">{file.name}</span>
+                              <span className="text-[11px] font-medium whitespace-nowrap overflow-hidden">
+                                {middleTruncate(file.name, 22)}
+                              </span>
                             </div>
                             <div
-                              className="text-[10px] font-mono truncate mt-0.5"
+                              className="text-[10px] font-mono whitespace-nowrap overflow-hidden mt-0.5"
                               style={{ color: "var(--md-sys-color-on-surface-variant)" }}
                             >
-                              {shortStoragePath(file.path)}
+                              {middleTruncate(shortStoragePath(file.path), 34)}
                             </div>
                           </div>
 

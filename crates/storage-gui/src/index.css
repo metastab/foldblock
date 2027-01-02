@@ -83,3 +83,18 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: var(--md-sys-color-outline);
 }
+
+/* Android-only: completely hide CSS scrollbars across root and all scroll containers */
+html.foldblock-android,
+html.foldblock-android body,
+html.foldblock-android * {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+html.foldblock-android *::-webkit-scrollbar,
+html.foldblock-android::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}

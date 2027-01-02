@@ -18,22 +18,142 @@ interface LayoutRect {
   h: number;
 }
 
-function worstAspect(row: number[], shortSide: number): number {
-  if (row.length === 0 || shortSide <= 0) return Number.POSITIVE_INFINITY;
-  let sum = 0;
-  let max = 0;
-  let min = Number.POSITIVE_INFINITY;
-  for (const v of row) {
-    sum += v;
-    if (v > max) max = v;
-    if (v < min) min = v;
-  }
-  if (min <= 0 || sum <= 0) return Number.POSITIVE_INFINITY;
-  const s2 = shortSide * shortSide;
-  return Math.max((s2 * max) / (sum * sum), (sum * sum) / (s2 * min));
+const MIN_TILE_WIDTH = 100;
+const MIN_TILE_HEIGHT = 48;
+
+function canFitCount(count: number, width: number, height: number): boolean {
+  const cols = Math.floor(width / MIN_TILE_WIDTH);
+  const rows = Math.floor(height / MIN_TILE_HEIGHT);
+  return cols * rows >= count;
 }
 
-function squarifyCategories(
+function minWidthForAxis(count: number, height: number): number {
+  const maxRows = Math.max(1, Math.floor(height / MIN_TILE_HEIGHT));
+  const colsNeeded = Math.ceil(count / maxRows);
+  return colsNeeded * MIN_TILE_WIDTH;
+}
+
+function minHeightForAxis(count: number, width: number): number {
+  const maxCols = Math.max(1, Math.floor(width / MIN_TILE_WIDTH));
+  const rowsNeeded = Math.ceil(count / maxCols);
+  return rowsNeeded * MIN_TILE_HEIGHT;
+}
+
+function partitionConstrained(
+  group: AndroidCategoryEntry[],
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  out: LayoutRect[],
+): void {
+  const n = group.length;
+  if (n === 0) return;
+  if (n === 1) {
+    out.push({ entry: group[0], x, y, w, h });
+    return;
+  }
+
+  const totalWeight = group.reduce((s, e) => s + Math.max(0.01, e.weight), 0);
+
+  type Candidate = {
+    splitIdx: number;
+    verticalCut: boolean;
+    firstSize: number;
+    score: number;
+  };
+
+  let best: Candidate | null = null;
+
+  for (let splitIdx = 1; splitIdx < n; splitIdx += 1) {
+    const leftCount = splitIdx;
+    const rightCount = n - splitIdx;
+    const leftWeight = group
+      .slice(0, splitIdx)
+      .reduce((s, e) => s + Math.max(0.01, e.weight), 0);
+    const idealRatio = leftWeight / totalWeight;
+
+    // Option A: side-by-side (vertical cut)
+    const minLeftW = minWidthForAxis(leftCount, h);
+    const minRightW = minWidthForAxis(rightCount, h);
+    if (minLeftW + minRightW <= w + 0.01) {
+      const clampedW = Math.max(minLeftW, Math.min(w - minRightW, w * idealRatio));
+      if (
+        canFitCount(leftCount, clampedW, h) &&
+        canFitCount(rightCount, w - clampedW, h)
+      ) {
+        const leftRatio = clampedW / w;
+        const distortion = Math.abs(leftRatio - idealRatio);
+        // Slightly prefer cutting the longer axis so tiles stay well-proportioned.
+        const axisPenalty = w >= h ? 0 : 0.14;
+        const singlePenalty =
+          (leftCount === 1 && clampedW < 118 && h < 76) ||
+          (rightCount === 1 && w - clampedW < 118 && h < 76)
+            ? 0.25
+            : 0;
+        const score = distortion + axisPenalty + singlePenalty;
+        if (!best || score < best.score) {
+          best = { splitIdx, verticalCut: true, firstSize: clampedW, score };
+        }
+      }
+    }
+
+    // Option B: stacked (horizontal cut)
+    const minTopH = minHeightForAxis(leftCount, w);
+    const minBotH = minHeightForAxis(rightCount, w);
+    if (minTopH + minBotH <= h + 0.01) {
+      const clampedH = Math.max(minTopH, Math.min(h - minBotH, h * idealRatio));
+      if (
+        canFitCount(leftCount, w, clampedH) &&
+        canFitCount(rightCount, w, h - clampedH)
+      ) {
+        const topRatio = clampedH / h;
+        const distortion = Math.abs(topRatio - idealRatio);
+        const axisPenalty = h > w ? 0 : 0.14;
+        const singlePenalty =
+          (leftCount === 1 && clampedH < 52) || (rightCount === 1 && h - clampedH < 52)
+            ? 0.25
+            : 0;
+        const score = distortion + axisPenalty + singlePenalty;
+        if (!best || score < best.score) {
+          best = { splitIdx, verticalCut: false, firstSize: clampedH, score };
+        }
+      }
+    }
+  }
+
+  if (!best) {
+    // Graceful grid fallback when viewport cannot satisfy recursive split constraints.
+    const cols = Math.max(1, Math.min(n, Math.floor(w / MIN_TILE_WIDTH) || 2));
+    const rows = Math.ceil(n / cols);
+    const cellW = w / cols;
+    const cellH = h / rows;
+    for (let i = 0; i < n; i += 1) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      out.push({
+        entry: group[i],
+        x: x + col * cellW,
+        y: y + row * cellH,
+        w: cellW,
+        h: cellH,
+      });
+    }
+    return;
+  }
+
+  const first = group.slice(0, best.splitIdx);
+  const second = group.slice(best.splitIdx);
+  if (best.verticalCut) {
+    partitionConstrained(first, x, y, best.firstSize, h, out);
+    partitionConstrained(second, x + best.firstSize, y, w - best.firstSize, h, out);
+  } else {
+    partitionConstrained(first, x, y, w, best.firstSize, out);
+    partitionConstrained(second, x, y + best.firstSize, w, h - best.firstSize, out);
+  }
+}
+
+export function layoutCategoriesConstrained(
   entries: AndroidCategoryEntry[],
   width: number,
   height: number,
@@ -41,65 +161,10 @@ function squarifyCategories(
   const sorted = [...entries]
     .filter((e) => e.weight > 0)
     .sort((a, b) => b.weight - a.weight);
-  if (sorted.length === 0 || width < 20 || height < 20) return [];
-
-  const totalWeight = sorted.reduce((s, e) => s + e.weight, 0);
-  if (totalWeight <= 0) return [];
-
-  const totalArea = width * height;
-  const areas = sorted.map((e) => (e.weight / totalWeight) * totalArea);
+  if (sorted.length === 0 || width < 40 || height < 40) return [];
 
   const out: LayoutRect[] = [];
-  let rx = 0;
-  let ry = 0;
-  let rw = width;
-  let rh = height;
-  let row: { entry: AndroidCategoryEntry; area: number }[] = [];
-
-  const commit = (batch: { entry: AndroidCategoryEntry; area: number }[]) => {
-    if (batch.length === 0) return;
-    const rowSum = batch.reduce((s, b) => s + b.area, 0);
-    const horizontalCut = rw >= rh;
-    if (horizontalCut) {
-      const stripW = rh > 0 ? rowSum / rh : 0;
-      let cy = ry;
-      for (const b of batch) {
-        const tileH = stripW > 0 ? b.area / stripW : 0;
-        out.push({ entry: b.entry, x: rx, y: cy, w: stripW, h: tileH });
-        cy += tileH;
-      }
-      rx += stripW;
-      rw = Math.max(0, rw - stripW);
-    } else {
-      const stripH = rw > 0 ? rowSum / rw : 0;
-      let cx = rx;
-      for (const b of batch) {
-        const tileW = stripH > 0 ? b.area / stripH : 0;
-        out.push({ entry: b.entry, x: cx, y: ry, w: tileW, h: stripH });
-        cx += tileW;
-      }
-      ry += stripH;
-      rh = Math.max(0, rh - stripH);
-    }
-  };
-
-  for (let i = 0; i < sorted.length; i += 1) {
-    const cand = { entry: sorted[i], area: areas[i] };
-    if (row.length === 0) {
-      row.push(cand);
-      continue;
-    }
-    const shortSide = Math.max(1, Math.min(rw, rh));
-    const curAreas = row.map((r) => r.area);
-    const nextAreas = [...curAreas, cand.area];
-    if (worstAspect(nextAreas, shortSide) <= worstAspect(curAreas, shortSide)) {
-      row.push(cand);
-    } else {
-      commit(row);
-      row = [cand];
-    }
-  }
-  commit(row);
+  partitionConstrained(sorted, 0, 0, width, height, out);
 
   return out.map((r) => {
     const x1 = Math.max(0, Math.min(width, r.x));
@@ -161,75 +226,144 @@ export function AndroidCategoriesTreemap({
   }, []);
 
   const rects = useMemo(
-    () => squarifyCategories(entries, box.width, box.height),
+    () => layoutCategoriesConstrained(entries, box.width, box.height),
     [box.height, box.width, entries],
   );
 
   return (
     <div
       ref={hostRef}
-      className="relative w-full h-[236px] overflow-hidden"
+      className="relative w-full h-[256px] overflow-hidden"
       style={{ backgroundColor: "#0C0E12" }}
       aria-label="Storage categories treemap"
     >
       {rects.map(({ entry, x, y, w, h }) => {
-        const compact = w < 96 || h < 66;
         const sizeLabel =
           entry.realBytes !== null ? formatBytesDecimalOrIec(entry.realBytes) : "—";
+        const isShortWideStrip = h < 76 && w >= 148;
+        const isShortCompact = h < 76 && w < 148;
+        const isNarrowBlock = !isShortWideStrip && !isShortCompact && w < 130;
 
         return (
           <button
             key={entry.id}
             type="button"
             onClick={() => onSelectCategory(entry.id)}
-            className="absolute text-left flex flex-col justify-between overflow-hidden cursor-pointer active:brightness-110 transition-all focus:outline-none"
+            className={`absolute text-left overflow-hidden cursor-pointer active:brightness-110 transition-all focus:outline-none ${
+              isShortWideStrip
+                ? "flex flex-row items-center justify-between gap-2"
+                : isShortCompact
+                  ? "flex flex-col justify-center gap-0.5"
+                  : "flex flex-col justify-between"
+            }`}
             style={{
               boxSizing: "border-box",
               left: `${x}px`,
               top: `${y}px`,
               width: `${w}px`,
               height: `${h}px`,
-              padding: compact ? "7px 8px" : "10px 11px",
+              padding: isShortWideStrip
+                ? "6px 9px"
+                : isShortCompact
+                  ? "5px 7px"
+                  : isNarrowBlock
+                    ? "8px 8px"
+                    : "10px 11px",
               borderRadius: "0px",
               backgroundColor: entry.color,
               border: "1.5px solid #0C0E12",
               color: "#FFFFFF",
             }}
           >
-            <div className="flex items-center justify-between gap-1 min-w-0">
-              <span
-                className="inline-flex items-center justify-center rounded-md shrink-0"
-                style={{
-                  width: compact ? 22 : 26,
-                  height: compact ? 22 : 26,
-                  backgroundColor: "rgba(0,0,0,0.22)",
-                }}
-              >
-                <CategoryGlyph id={entry.id} size={compact ? 13 : 15} />
-              </span>
-            </div>
-
-            <div className="min-w-0 space-y-0.5">
-              <div
-                className={`${compact ? "text-[11px]" : "text-xs"} font-semibold truncate leading-tight`}
-              >
-                {entry.label}
-              </div>
-              <div
-                className={`${compact ? "text-[10.5px]" : "text-[12px]"} font-bold tabular-nums truncate leading-tight`}
-                style={{ color: "rgba(255,255,255,0.92)" }}
-              >
-                {sizeLabel}
-              </div>
-              {!compact && entry.subtitle && (
-                <div
-                  className="text-[9.5px] truncate leading-tight"
-                  style={{ color: "rgba(255,255,255,0.78)" }}
-                >
-                  {entry.subtitle}
+            {isShortWideStrip ? (
+              <>
+                <div className="flex items-center gap-1.5 min-w-0 shrink">
+                  <span
+                    className="inline-flex items-center justify-center shrink-0"
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: "0px",
+                      backgroundColor: "rgba(0,0,0,0.24)",
+                    }}
+                  >
+                    <CategoryGlyph id={entry.id} size={13} />
+                  </span>
+                  <span className="text-[11px] font-semibold leading-none whitespace-nowrap">
+                    {entry.label}
+                  </span>
                 </div>
-              )}
-            </div>
+                <span className="text-[11px] font-bold tabular-nums leading-none whitespace-nowrap shrink-0">
+                  {sizeLabel}
+                </span>
+              </>
+            ) : isShortCompact ? (
+              <>
+                <div className="flex items-center gap-1 min-w-0">
+                  <CategoryGlyph id={entry.id} size={11} />
+                  <span className="text-[10.5px] font-semibold leading-[1.15] whitespace-nowrap">
+                    {entry.label}
+                  </span>
+                </div>
+                <div className="text-[11px] font-bold tabular-nums leading-[1.15] whitespace-nowrap">
+                  {sizeLabel}
+                </div>
+              </>
+            ) : isNarrowBlock ? (
+              <>
+                <span
+                  className="inline-flex items-center justify-center shrink-0"
+                  style={{
+                    width: 24,
+                    height: 24,
+                    borderRadius: "0px",
+                    backgroundColor: "rgba(0,0,0,0.24)",
+                  }}
+                >
+                  <CategoryGlyph id={entry.id} size={14} />
+                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-[11px] font-semibold leading-[1.15] whitespace-nowrap">
+                    {entry.label}
+                  </div>
+                  <div className="text-[11.5px] font-bold tabular-nums leading-[1.15] whitespace-nowrap">
+                    {sizeLabel}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-1 min-w-0">
+                  <span
+                    className="inline-flex items-center justify-center shrink-0"
+                    style={{
+                      width: 26,
+                      height: 26,
+                      borderRadius: "0px",
+                      backgroundColor: "rgba(0,0,0,0.24)",
+                    }}
+                  >
+                    <CategoryGlyph id={entry.id} size={15} />
+                  </span>
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-[12.5px] font-semibold leading-tight whitespace-nowrap">
+                    {entry.label}
+                  </div>
+                  <div className="text-[13px] font-bold tabular-nums leading-tight whitespace-nowrap">
+                    {sizeLabel}
+                  </div>
+                  {entry.subtitle && (
+                    <div
+                      className="text-[10px] leading-tight whitespace-nowrap"
+                      style={{ color: "rgba(255,255,255,0.84)" }}
+                    >
+                      {entry.subtitle}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </button>
         );
       })}

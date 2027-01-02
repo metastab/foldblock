@@ -92,6 +92,8 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun load(webView: WebView) {
         this.webView = webView
+        webView.isVerticalScrollBarEnabled = false
+        webView.isHorizontalScrollBarEnabled = false
         val compat = activity as? AppCompatActivity ?: return
         val cb = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -925,6 +927,236 @@ class FoldblockBridgePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().apply { put("dataUri", null) })
             } finally {
                 bmp?.recycle()
+            }
+        }
+    }
+
+    private data class MediaStoreRecentCandidate(
+        val path: String,
+        val name: String,
+        val parentFolder: String,
+        val sizeBytes: Long,
+        val modifiedEpochMs: Long,
+        val extension: String?
+    )
+
+    private fun isMediaStoreNoise(path: String, nameLower: String, sizeBytes: Long): Boolean {
+        if (sizeBytes <= 0L || nameLower.isEmpty() || nameLower.startsWith(".")) return true
+        val lower = path.lowercase()
+        if (
+            lower.startsWith("/storage/emulated/0/android/data") ||
+            lower.startsWith("/storage/emulated/0/android/obb") ||
+            lower.startsWith("/sdcard/android/data") ||
+            lower.startsWith("/sdcard/android/obb")
+        ) {
+            return true
+        }
+        val rel = when {
+            lower.startsWith("/storage/emulated/0/") -> lower.removePrefix("/storage/emulated/0/")
+            lower.startsWith("/sdcard/") -> lower.removePrefix("/sdcard/")
+            else -> lower
+        }
+        val segments = rel.split('/')
+        for (seg in segments) {
+            if (seg.isNotEmpty() && (seg.startsWith(".") || seg == "cache")) {
+                return true
+            }
+        }
+        return nameLower == ".nomedia" ||
+            nameLower.endsWith(".tmp") ||
+            nameLower.endsWith(".temp") ||
+            nameLower.endsWith(".log") ||
+            nameLower.endsWith(".bak") ||
+            nameLower.endsWith(".nomedia")
+    }
+
+    private fun parentFolderLabel(fullPath: String): String {
+        val lastSlash = fullPath.lastIndexOf('/')
+        if (lastSlash <= 0) return "Shared Storage"
+        val parent = fullPath.substring(0, lastSlash)
+        return when {
+            parent == "/storage/emulated/0" || parent == "/sdcard" -> "Shared Storage"
+            parent.startsWith("/storage/emulated/0/") -> parent.removePrefix("/storage/emulated/0/")
+            parent.startsWith("/sdcard/") -> parent.removePrefix("/sdcard/")
+            else -> parent.substringAfterLast('/').ifBlank { "Shared Storage" }
+        }
+    }
+
+    @Command
+    fun getMediaStoreOverview(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(LimitArgs::class.java)
+        } catch (_: Exception) {
+            LimitArgs().apply { limit = 20 }
+        }
+        val limit = args.limit.coerceIn(1, 50)
+        ioExecutor.execute {
+            val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp", "svg")
+            val videoExts = setOf("mp4", "mkv", "mov", "avi", "webm", "3gp")
+            val audioExts = setOf("mp3", "m4a", "flac", "wav", "ogg", "aac", "opus")
+            val docExts = setOf(
+                "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx",
+                "csv", "txt", "md", "rtf", "odt"
+            )
+
+            var dlBytes = 0L
+            var dlCount = 0L
+            var imgBytes = 0L
+            var imgCount = 0L
+            var vidBytes = 0L
+            var vidCount = 0L
+            var audBytes = 0L
+            var audCount = 0L
+            var docBytes = 0L
+            var docCount = 0L
+            val recent = ArrayList<MediaStoreRecentCandidate>(limit)
+            var minRecentMs = Long.MAX_VALUE
+            var minRecentIdx = -1
+
+            try {
+                val resolver = activity.applicationContext.contentResolver
+                val filesUri = MediaStore.Files.getContentUri("external")
+                val projection = arrayOf(
+                    MediaStore.MediaColumns.DATA,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED
+                )
+                val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+
+                resolver.query(filesUri, projection, null, null, sortOrder)?.use { cursor ->
+                    val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+
+                    while (cursor.moveToNext()) {
+                        val path = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                        if (path.isNullOrBlank()) continue
+                        val sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                        if (sizeBytes <= 0L) continue
+
+                        val lowerPath = path.lowercase()
+                        if (
+                            lowerPath.startsWith("/storage/emulated/0/android/data") ||
+                            lowerPath.startsWith("/storage/emulated/0/android/obb") ||
+                            lowerPath.startsWith("/sdcard/android/data") ||
+                            lowerPath.startsWith("/sdcard/android/obb")
+                        ) {
+                            continue
+                        }
+
+                        val rawName = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                        val name = if (!rawName.isNullOrBlank()) {
+                            rawName
+                        } else {
+                            path.substringAfterLast('/')
+                        }
+                        if (name.isBlank()) continue
+                        val nameLower = name.lowercase()
+                        val dotIdx = nameLower.lastIndexOf('.')
+                        val ext = if (dotIdx > 0 && dotIdx < nameLower.length - 1) {
+                            nameLower.substring(dotIdx + 1)
+                        } else {
+                            ""
+                        }
+
+                        val isDownload = lowerPath.startsWith("/storage/emulated/0/download/") ||
+                            lowerPath.startsWith("/sdcard/download/")
+                        if (isDownload) {
+                            dlBytes += sizeBytes
+                            dlCount += 1L
+                        }
+                        when {
+                            ext in imageExts -> {
+                                imgBytes += sizeBytes
+                                imgCount += 1L
+                            }
+                            ext in videoExts -> {
+                                vidBytes += sizeBytes
+                                vidCount += 1L
+                            }
+                            ext in audioExts -> {
+                                audBytes += sizeBytes
+                                audCount += 1L
+                            }
+                            ext in docExts -> {
+                                docBytes += sizeBytes
+                                docCount += 1L
+                            }
+                        }
+
+                        val modSec = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
+                        val modMs = if (modSec > 0L) modSec * 1000L else 0L
+                        if (modMs > 0L && !isMediaStoreNoise(path, nameLower, sizeBytes)) {
+                            val shouldConsider = recent.size < limit || modMs > minRecentMs
+                            if (shouldConsider && File(path).isFile) {
+                                val candidate = MediaStoreRecentCandidate(
+                                    path = path,
+                                    name = name,
+                                    parentFolder = parentFolderLabel(path),
+                                    sizeBytes = sizeBytes,
+                                    modifiedEpochMs = modMs,
+                                    extension = ext.ifEmpty { null }
+                                )
+                                if (recent.size < limit) {
+                                    recent.add(candidate)
+                                    if (modMs < minRecentMs) {
+                                        minRecentMs = modMs
+                                        minRecentIdx = recent.size - 1
+                                    }
+                                } else if (minRecentIdx >= 0) {
+                                    recent[minRecentIdx] = candidate
+                                    minRecentMs = Long.MAX_VALUE
+                                    minRecentIdx = -1
+                                    for (i in recent.indices) {
+                                        if (recent[i].modifiedEpochMs < minRecentMs) {
+                                            minRecentMs = recent[i].modifiedEpochMs
+                                            minRecentIdx = i
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                recent.sortWith(
+                    compareByDescending<MediaStoreRecentCandidate> { it.modifiedEpochMs }
+                        .thenBy { it.path }
+                )
+
+                val recentArr = JSArray()
+                for (item in recent) {
+                    recentArr.put(
+                        JSObject().apply {
+                            put("path", item.path)
+                            put("name", item.name)
+                            put("parentFolder", item.parentFolder)
+                            put("sizeBytes", item.sizeBytes)
+                            put("modifiedEpochMs", item.modifiedEpochMs)
+                            put("extension", item.extension)
+                        }
+                    )
+                }
+
+                val categoriesObj = JSObject().apply {
+                    put("downloads", JSObject().apply { put("bytes", dlBytes); put("count", dlCount) })
+                    put("images", JSObject().apply { put("bytes", imgBytes); put("count", imgCount) })
+                    put("videos", JSObject().apply { put("bytes", vidBytes); put("count", vidCount) })
+                    put("audio", JSObject().apply { put("bytes", audBytes); put("count", audCount) })
+                    put("documents", JSObject().apply { put("bytes", docBytes); put("count", docCount) })
+                }
+
+                invoke.resolve(
+                    JSObject().apply {
+                        put("recentFiles", recentArr)
+                        put("categories", categoriesObj)
+                        put("queriedAtMs", System.currentTimeMillis())
+                    }
+                )
+            } catch (ex: Exception) {
+                invoke.reject("MediaStore query failed: ${ex.message}")
             }
         }
     }

@@ -1,7 +1,6 @@
 import {
   Clock,
   FolderSearch,
-  HardDrive,
   LayoutGrid,
   RefreshCw,
   Usb,
@@ -21,6 +20,7 @@ import {
 } from "./AndroidFileActionSheet";
 import {
   formatBytesDecimalOrIec,
+  middleTruncate,
   type AndroidRecentFile,
   type AndroidStorageSummary,
 } from "./androidHelpers";
@@ -29,11 +29,13 @@ import { AndroidFileThumb } from "./AndroidMediaIcon";
 interface AndroidOverviewViewProps {
   summary: AndroidStorageSummary | null;
   loading: boolean;
+  bgSyncing?: boolean;
   hasScan: boolean;
   scannedBytes: number;
   recentFiles: AndroidRecentFile[];
   categoryEntries: AndroidCategoryEntry[];
   onRefreshSummary: () => void;
+  onOpenAnalyzer: () => void;
   onScanSharedStorage: () => void;
   onSelectCategory: (id: AndroidCategoryId) => void;
   onRevealInAnalyzer: (path: string) => void;
@@ -45,11 +47,13 @@ interface AndroidOverviewViewProps {
 export function AndroidOverviewView({
   summary,
   loading,
+  bgSyncing = false,
   hasScan,
   scannedBytes,
   recentFiles,
   categoryEntries,
   onRefreshSummary,
+  onOpenAnalyzer,
   onScanSharedStorage,
   onSelectCategory,
   onRevealInAnalyzer,
@@ -95,15 +99,26 @@ export function AndroidOverviewView({
   );
 
   const visibleRecent = recentFiles.slice(0, 20);
+  const isSyncing = loading || bgSyncing;
 
   return (
     <div
       className="flex-1 min-h-0 overflow-y-auto px-4 pt-1 space-y-5"
       style={{ paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))" }}
     >
-      {/* Marketed Flash-Tier Storage Summary Card */}
+      {/* Marketed Flash-Tier Storage Summary Card (clickable → Analyzer) */}
       <section
-        className="rounded-[26px] p-5 space-y-4"
+        role="button"
+        tabIndex={0}
+        onClick={onOpenAnalyzer}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onOpenAnalyzer();
+          }
+        }}
+        aria-label="Internal Storage summary. Tap to open Analyzer."
+        className="rounded-[24px] p-5 space-y-4 cursor-pointer active:scale-[0.99] transition-transform"
         style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
       >
         <div className="flex items-start justify-between gap-3">
@@ -127,52 +142,52 @@ export function AndroidOverviewView({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={onRefreshSummary}
-              disabled={loading}
-              aria-label="Refresh storage summary"
-              className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform disabled:opacity-65"
-              style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
-            >
-              <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
-            </button>
-            <div
-              className="w-9 h-9 rounded-full flex items-center justify-center"
-              style={{
-                backgroundColor: "var(--md-sys-color-primary-container)",
-                color: "var(--md-sys-color-on-primary-container)",
-              }}
-            >
-              <HardDrive size={17} />
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRefreshSummary();
+            }}
+            disabled={loading}
+            aria-label={isSyncing ? "Syncing storage" : "Refresh storage summary"}
+            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-75"
+            style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
+          >
+            {isSyncing ? (
+              <MorphingLoader size={20} label="Syncing storage" />
+            ) : (
+              <RefreshCw size={15} />
+            )}
+          </button>
         </div>
 
-        {/* Segmented Storage Bar */}
+        {/* Sharp-Quad Solid Segmented Storage Bar */}
         <div className="space-y-2">
           <div
-            className="h-3.5 w-full rounded-full overflow-hidden flex gap-0.5 p-0.5"
-            style={{ backgroundColor: "var(--md-sys-color-surface-container-highest)" }}
+            className="h-3.5 w-full overflow-hidden flex gap-[2px]"
+            style={{
+              borderRadius: "0px",
+              backgroundColor: "var(--md-sys-color-surface-container-highest)",
+            }}
             aria-label="Storage breakdown bar"
           >
             {hasScan && storage.scannedPct > 0 && (
               <div
-                className="h-full rounded-full transition-all duration-500"
+                className="h-full transition-all duration-500"
                 style={{
+                  borderRadius: "0px",
                   width: `${Math.max(2, storage.scannedPct)}%`,
-                  backgroundColor: "var(--md-sys-color-primary)",
+                  backgroundColor: "#3D6FB8",
                 }}
               />
             )}
             {storage.restrictedPct > 0 && (
               <div
-                className="h-full rounded-full transition-all duration-500"
+                className="h-full transition-all duration-500"
                 style={{
+                  borderRadius: "0px",
                   width: `${Math.max(2, storage.restrictedPct)}%`,
-                  backgroundColor: "var(--md-sys-color-tertiary)",
-                  opacity: hasScan ? 0.9 : 0.6,
+                  backgroundColor: "#7E568E",
                 }}
               />
             )}
@@ -186,12 +201,12 @@ export function AndroidOverviewView({
           </div>
         </div>
 
-        {/* Honest Breakdown Rows */}
+        {/* Solid Sharp Square Legend Swatches */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-0.5 text-[11.5px]">
           <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: "var(--md-sys-color-primary)" }}
+              className="w-2.5 h-2.5 shrink-0"
+              style={{ borderRadius: "0px", backgroundColor: "#3D6FB8" }}
             />
             <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>Scanned</span>
             <span className="font-semibold tabular-nums">
@@ -201,8 +216,8 @@ export function AndroidOverviewView({
 
           <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: "var(--md-sys-color-tertiary)" }}
+              className="w-2.5 h-2.5 shrink-0"
+              style={{ borderRadius: "0px", backgroundColor: "#7E568E" }}
             />
             <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
               Restricted / System / App
@@ -214,8 +229,12 @@ export function AndroidOverviewView({
 
           <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: "var(--md-sys-color-outline)" }}
+              className="w-2.5 h-2.5 shrink-0"
+              style={{
+                borderRadius: "0px",
+                backgroundColor: "var(--md-sys-color-surface-container-highest)",
+                border: "1px solid var(--md-sys-color-outline)",
+              }}
             />
             <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>Free</span>
             <span className="font-semibold tabular-nums">
@@ -250,8 +269,9 @@ export function AndroidOverviewView({
             style={{ backgroundColor: "var(--md-sys-color-surface-container-low)" }}
           >
             <div
-              className="w-10 h-10 rounded-2xl shrink-0 flex items-center justify-center"
+              className="w-10 h-10 shrink-0 flex items-center justify-center"
               style={{
+                borderRadius: "0px",
                 backgroundColor: "var(--md-sys-color-primary-container)",
                 color: "var(--md-sys-color-on-primary-container)",
               }}
@@ -268,61 +288,59 @@ export function AndroidOverviewView({
               >
                 {hasScan
                   ? "Dotfiles, caches, and temporary items are filtered out."
-                  : "Runs a fast public-storage scan once for Recent, Search, and Categories."}
+                  : "Pulls recent photos and files immediately from Android MediaStore."}
               </div>
             </div>
           </button>
         ) : (
-          <>
-            <style>{`.foldblock-recent-strip::-webkit-scrollbar { display: none; }`}</style>
-            <div
-              className="foldblock-recent-strip -mx-4 px-4 flex gap-[9px] overflow-x-auto pb-1"
-              style={{
-                scrollbarWidth: "none",
-                msOverflowStyle: "none",
-                WebkitOverflowScrolling: "touch",
-              }}
-            >
-              {visibleRecent.map((file) => (
-                <button
-                  key={file.path}
-                  type="button"
-                  onClick={() => setSelectedRecent(file)}
-                  className="relative rounded-2xl overflow-hidden text-left cursor-pointer active:scale-[0.97] transition-transform shrink-0"
+          <div
+            data-horizontal-scroll="true"
+            data-recent-carousel="true"
+            className="-mx-4 px-4 flex gap-[9px] overflow-x-auto pb-1"
+            style={{
+              WebkitOverflowScrolling: "touch",
+            }}
+          >
+            {visibleRecent.map((file) => (
+              <button
+                key={file.path}
+                type="button"
+                onClick={() => setSelectedRecent(file)}
+                className="relative overflow-hidden text-left cursor-pointer active:scale-[0.97] transition-transform shrink-0"
+                style={{
+                  flex: "0 0 30vw",
+                  width: "30vw",
+                  aspectRatio: "1 / 1",
+                  borderRadius: "0px",
+                  backgroundColor: "var(--md-sys-color-surface-container)",
+                }}
+              >
+                <AndroidFileThumb
+                  path={file.path}
+                  name={file.name}
+                  extension={file.extension}
+                  fill
+                />
+                <div
+                  className="absolute inset-x-0 bottom-0 px-2 pt-5 pb-1.5"
                   style={{
-                    flex: "0 0 30vw",
-                    width: "30vw",
-                    aspectRatio: "1 / 1",
-                    backgroundColor: "var(--md-sys-color-surface-container)",
+                    background:
+                      "linear-gradient(to top, rgba(12,14,18,0.94) 0%, rgba(12,14,18,0.68) 55%, rgba(12,14,18,0) 100%)",
                   }}
                 >
-                  <AndroidFileThumb
-                    path={file.path}
-                    name={file.name}
-                    extension={file.extension}
-                    fill
-                  />
-                  <div
-                    className="absolute inset-x-0 bottom-0 px-2 pt-5 pb-1.5"
-                    style={{
-                      background:
-                        "linear-gradient(to top, rgba(12,14,18,0.92) 0%, rgba(12,14,18,0.62) 55%, rgba(12,14,18,0) 100%)",
-                    }}
-                  >
-                    <div className="text-[10.5px] font-medium text-white truncate leading-tight">
-                      {file.name}
-                    </div>
-                    <div
-                      className="text-[9.5px] tabular-nums leading-tight"
-                      style={{ color: "rgba(226,232,240,0.82)" }}
-                    >
-                      {formatBytesDecimalOrIec(file.sizeBytes)}
-                    </div>
+                  <div className="text-[10px] font-medium text-white whitespace-nowrap overflow-hidden leading-tight">
+                    {middleTruncate(file.name, 16)}
                   </div>
-                </button>
-              ))}
-            </div>
-          </>
+                  <div
+                    className="text-[9.5px] tabular-nums leading-tight"
+                    style={{ color: "rgba(226,232,240,0.84)" }}
+                  >
+                    {formatBytesDecimalOrIec(file.sizeBytes)}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
         )}
       </section>
 
@@ -344,6 +362,7 @@ export function AndroidOverviewView({
         <div
           className="overflow-hidden"
           style={{
+            borderRadius: "0px",
             border: "1px solid var(--md-sys-color-outline-variant)",
           }}
         >

@@ -6,6 +6,7 @@ import {
   formatBytesDecimalOrIec,
   formatCalmDeleteError,
   isProtectedAndroidPath,
+  middleTruncate,
 } from "./androidHelpers";
 import { AndroidFileThumb } from "./AndroidMediaIcon";
 
@@ -78,6 +79,7 @@ export function AndroidFileActionSheet({
   return (
     <>
       <div
+        data-swipe-block="true"
         className="fixed inset-0 z-[70] flex items-end justify-center"
         style={{ backgroundColor: "rgba(0,0,0,0.54)" }}
         onClick={onClose}
@@ -102,12 +104,14 @@ export function AndroidFileActionSheet({
                 size={42}
               />
               <div className="min-w-0">
-                <div className="text-sm font-semibold truncate">{file.name}</div>
+                <div className="text-sm font-semibold whitespace-nowrap overflow-hidden">
+                  {middleTruncate(file.name, 30)}
+                </div>
                 <div
-                  className="text-[11px] truncate"
+                  className="text-[11px] whitespace-nowrap overflow-hidden"
                   style={{ color: "var(--md-sys-color-on-surface-variant)" }}
                 >
-                  {file.parentFolder} · {formatBytesDecimalOrIec(file.sizeBytes)}
+                  {middleTruncate(file.parentFolder, 26)} · {formatBytesDecimalOrIec(file.sizeBytes)}
                 </div>
               </div>
             </div>

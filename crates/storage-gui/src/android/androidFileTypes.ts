@@ -129,46 +129,46 @@ export function classifyFileIconKind(name: string, extHint?: string | null): {
   fg: string;
 } {
   if (name.startsWith(".")) {
-    return { kind: "dotfile", bg: "rgba(100,116,139,0.22)", fg: "#94A3B8" };
+    return { kind: "dotfile", bg: "#3B4252", fg: "#E2E8F0" };
   }
   const ext = getExtensionLower(name, extHint);
   if (ext === "pptx" || ext === "ppt" || ext === "odp") {
-    return { kind: "presentation", bg: "rgba(249,115,22,0.20)", fg: "#FB923C" };
+    return { kind: "presentation", bg: "#B84A14", fg: "#FFFFFF" };
   }
   if (ext === "docx" || ext === "doc" || ext === "odt" || ext === "rtf") {
-    return { kind: "word", bg: "rgba(59,130,246,0.20)", fg: "#60A5FA" };
+    return { kind: "word", bg: "#1E4E9E", fg: "#FFFFFF" };
   }
   if (ext === "xlsx" || ext === "xls" || ext === "csv" || ext === "ods") {
-    return { kind: "spreadsheet", bg: "rgba(34,197,94,0.20)", fg: "#4ADE80" };
+    return { kind: "spreadsheet", bg: "#166D48", fg: "#FFFFFF" };
   }
   if (ext === "pdf") {
-    return { kind: "pdf", bg: "rgba(239,68,68,0.20)", fg: "#F87171" };
+    return { kind: "pdf", bg: "#A3272A", fg: "#FFFFFF" };
   }
   if (ext === "txt" || ext === "md" || ext === "log") {
-    return { kind: "text", bg: "rgba(168,162,158,0.20)", fg: "#D6D3D1" };
+    return { kind: "text", bg: "#4B525C", fg: "#F1F5F9" };
   }
   if (CODE_EXTS.has(ext)) {
-    return { kind: "code", bg: "rgba(14,165,233,0.20)", fg: "#38BDF8" };
+    return { kind: "code", bg: "#0E6485", fg: "#FFFFFF" };
   }
   if (ext === "apk" || ext === "apks" || ext === "xapk") {
-    return { kind: "apk", bg: "rgba(16,185,129,0.20)", fg: "#34D399" };
+    return { kind: "apk", bg: "#0E7454", fg: "#FFFFFF" };
   }
   if (ARCHIVE_EXTS.has(ext)) {
-    return { kind: "archive", bg: "rgba(245,158,11,0.20)", fg: "#FBBF24" };
+    return { kind: "archive", bg: "#9A6712", fg: "#FFFFFF" };
   }
   if (VIDEO_EXTS.has(ext)) {
-    return { kind: "video", bg: "rgba(79,70,229,0.24)", fg: "#818CF8" };
+    return { kind: "video", bg: "#3B3E9E", fg: "#FFFFFF" };
   }
   if (IMAGE_EXTS.has(ext)) {
-    return { kind: "image", bg: "rgba(16,185,129,0.22)", fg: "#34D399" };
+    return { kind: "image", bg: "#0F7659", fg: "#FFFFFF" };
   }
   if (AUDIO_EXTS.has(ext)) {
-    return { kind: "audio", bg: "rgba(147,51,234,0.22)", fg: "#C084FC" };
+    return { kind: "audio", bg: "#6D2FA3", fg: "#FFFFFF" };
   }
   if (TEMP_EXTS.has(ext)) {
-    return { kind: "dotfile", bg: "rgba(100,116,139,0.22)", fg: "#94A3B8" };
+    return { kind: "dotfile", bg: "#3B4252", fg: "#E2E8F0" };
   }
-  return { kind: "generic", bg: "rgba(148,163,184,0.16)", fg: "#CBD5E1" };
+  return { kind: "generic", bg: "#3F4652", fg: "#F1F5F9" };
 }
 
 export function formatRelativeTime(epochMs: number): string {
