@@ -1,5 +1,6 @@
 import { AlertCircle, CheckCircle2, Menu, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api/tauri";
 import type { ScanReport, UpdateCheckResult } from "../api/types";
 import { type ThemePreferences } from "../theme/m3Theme";
@@ -503,6 +504,9 @@ export function AndroidAppShell({
   const handleTouchStart = useCallback(
     (e: React.TouchEvent<HTMLElement>) => {
       if (drawerOpen || searchOpen || activeCategory !== null) return;
+      if (typeof document !== "undefined" && document.querySelector('[data-android-overlay="true"]')) {
+        return;
+      }
       if (e.touches.length !== 1) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('[data-swipe-block="true"]')) return;
@@ -643,7 +647,7 @@ export function AndroidAppShell({
     );
   }
 
-  const appVersion = updateStatus?.current_version ?? "0.6.0";
+  const appVersion = updateStatus?.current_version ?? "0.6.1";
 
   return (
     <div
@@ -811,42 +815,49 @@ export function AndroidAppShell({
         onRegisterBackHandler={setCategoryBackHandler}
       />
 
-      {toast && (
-        <div
-          role="status"
-          className="fixed left-4 right-4 z-[80] rounded-2xl px-3.5 py-2.5 shadow-xl flex items-center gap-2.5 text-xs"
-          style={{
-            bottom: "calc(1.25rem + env(safe-area-inset-bottom))",
-            backgroundColor:
-              toast.kind === "error"
-                ? "var(--md-sys-color-error-container)"
-                : "var(--md-sys-color-surface-container-highest)",
-            color:
-              toast.kind === "error"
-                ? "var(--md-sys-color-on-error-container)"
-                : "var(--md-sys-color-on-surface)",
-          }}
-        >
-          {toast.kind === "error" ? (
-            <AlertCircle size={15} className="shrink-0" />
-          ) : (
-            <CheckCircle2
-              size={15}
-              className="shrink-0"
-              style={{ color: "var(--md-sys-color-success)" }}
-            />
-          )}
-          <span className="flex-1">{toast.text}</span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Dismiss message"
-            className="p-1 rounded-full cursor-pointer"
+      {toast &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="status"
+            className="rounded-2xl px-3.5 py-2.5 shadow-xl flex items-center gap-2.5 text-xs"
+            style={{
+              position: "fixed",
+              left: "1rem",
+              right: "1rem",
+              bottom: "calc(1.25rem + env(safe-area-inset-bottom))",
+              zIndex: 85,
+              backgroundColor:
+                toast.kind === "error"
+                  ? "var(--md-sys-color-error-container)"
+                  : "var(--md-sys-color-surface-container-highest)",
+              color:
+                toast.kind === "error"
+                  ? "var(--md-sys-color-on-error-container)"
+                  : "var(--md-sys-color-on-surface)",
+            }}
           >
-            <X size={13} />
-          </button>
-        </div>
-      )}
+            {toast.kind === "error" ? (
+              <AlertCircle size={15} className="shrink-0" />
+            ) : (
+              <CheckCircle2
+                size={15}
+                className="shrink-0"
+                style={{ color: "var(--md-sys-color-success)" }}
+              />
+            )}
+            <span className="flex-1">{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Dismiss message"
+              className="p-1 rounded-full cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

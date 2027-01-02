@@ -1,5 +1,6 @@
 import { ArrowLeft, FolderSearch, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import {
   type AndroidIndexedFile,
@@ -72,12 +73,19 @@ export function AndroidSearchOverlay({
     [allFiles, query],
   );
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[55] flex flex-col overflow-hidden"
+      data-swipe-block="true"
+      data-android-overlay="true"
+      className="flex flex-col overflow-hidden"
       style={{
+        position: "fixed",
+        inset: 0,
+        width: "100vw",
+        height: "100dvh",
+        zIndex: 60,
         backgroundColor: "var(--md-sys-color-surface)",
         color: "var(--md-sys-color-on-surface)",
         paddingTop: "max(0.75rem, env(safe-area-inset-top))",
@@ -250,6 +258,7 @@ export function AndroidSearchOverlay({
         onDeleted={onFileDeleted}
         onNotify={onNotify}
       />
-    </div>
+    </div>,
+    document.body,
   );
 }

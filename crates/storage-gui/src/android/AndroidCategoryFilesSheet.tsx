@@ -1,5 +1,6 @@
 import { ArrowLeft, FolderSearch } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import {
   ANDROID_CATEGORIES,
@@ -77,17 +78,24 @@ export function AndroidCategoryFilesSheet({
     return copy;
   }, [files, sortBy]);
 
-  if (!categoryId) return null;
+  if (!categoryId || typeof document === "undefined") return null;
 
   const meta = ANDROID_CATEGORIES.find((c) => c.id === categoryId);
   const totalBytes = files.reduce((s, f) => s + f.sizeBytes, 0);
   const shown = sorted.slice(0, visibleLimit);
   const remaining = sorted.length - shown.length;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[54] flex flex-col overflow-hidden"
+      data-swipe-block="true"
+      data-android-overlay="true"
+      className="flex flex-col overflow-hidden"
       style={{
+        position: "fixed",
+        inset: 0,
+        width: "100vw",
+        height: "100dvh",
+        zIndex: 60,
         backgroundColor: "var(--md-sys-color-surface)",
         color: "var(--md-sys-color-on-surface)",
         paddingTop: "max(0.75rem, env(safe-area-inset-top))",
@@ -280,6 +288,7 @@ export function AndroidCategoryFilesSheet({
         onDeleted={onFileDeleted}
         onNotify={onNotify}
       />
-    </div>
+    </div>,
+    document.body,
   );
 }

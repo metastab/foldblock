@@ -103,7 +103,7 @@ export function AndroidOverviewView({
 
   return (
     <div
-      className="flex-1 min-h-0 overflow-y-auto px-4 pt-1 space-y-5"
+      className="flex-1 min-h-0 overflow-y-auto px-4 pt-2.5 space-y-5"
       style={{ paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))" }}
     >
       {/* Marketed Flash-Tier Storage Summary Card (clickable → Analyzer) */}

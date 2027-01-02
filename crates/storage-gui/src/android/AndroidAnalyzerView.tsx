@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api/tauri";
 import type { AnalyzeProgressEvent, FsNode, ScanReport } from "../api/types";
 import { ConfirmModal } from "../components/common/UiPrimitives";
@@ -615,177 +616,209 @@ export function AndroidAnalyzerView({
         )}
       </div>
 
-      {/* Tap / Long-Press Action Bottom Sheet */}
-      {sheetNode && (
-        <div
-          data-swipe-block="true"
-          className="fixed inset-0 z-50 flex items-end justify-center"
-          style={{ backgroundColor: "rgba(0,0,0,0.52)" }}
-          onClick={() => {
-            setSheetNode(null);
-            setShowDetails(false);
-          }}
-        >
+      {/* Tap / Long-Press Action Bottom Sheet (portaled outside swipe track) */}
+      {sheetNode &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="w-full max-w-lg rounded-t-[28px] p-5 space-y-4 shadow-2xl"
+            data-swipe-block="true"
+            data-android-overlay="true"
             style={{
-              backgroundColor: "var(--md-sys-color-surface-container-low)",
-              paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))",
+              position: "fixed",
+              inset: 0,
+              width: "100vw",
+              height: "100dvh",
+              zIndex: 70,
+              backgroundColor: "rgba(0,0,0,0.56)",
             }}
-            onClick={(e) => e.stopPropagation()}
+            onClick={() => {
+              setSheetNode(null);
+              setShowDetails(false);
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Item actions"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-base font-semibold whitespace-nowrap overflow-hidden">
-                  {middleTruncate(sheetNode.name, 28)}
+            <div
+              className="rounded-t-[28px] p-5 space-y-4 shadow-2xl overflow-hidden"
+              style={{
+                position: "fixed",
+                left: 0,
+                right: 0,
+                bottom: 0,
+                width: "100%",
+                maxWidth: "100vw",
+                boxSizing: "border-box",
+                maxHeight: "85dvh",
+                overflowY: "auto",
+                backgroundColor: "var(--md-sys-color-surface-container-low)",
+                paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 min-w-0">
+                <div className="min-w-0">
+                  <div className="text-base font-semibold whitespace-nowrap overflow-hidden">
+                    {middleTruncate(sheetNode.name, 28)}
+                  </div>
+                  <div
+                    className="text-[11px] font-mono break-all mt-0.5"
+                    style={{ color: "var(--md-sys-color-on-surface-variant)" }}
+                  >
+                    {sheetNode.path}
+                  </div>
                 </div>
-                <div
-                  className="text-[11px] font-mono break-all mt-0.5"
-                  style={{ color: "var(--md-sys-color-on-surface-variant)" }}
-                >
-                  {sheetNode.path}
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close actions"
-                onClick={() => {
-                  setSheetNode(null);
-                  setShowDetails(false);
-                }}
-                className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center cursor-pointer"
-                style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            {showDetails ? (
-              <div
-                className="rounded-2xl p-4 space-y-2 text-xs"
-                style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
-              >
-                <div className="flex justify-between gap-3">
-                  <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>Type</span>
-                  <span className="font-medium">
-                    {nodeIsRestricted(sheetNode, skippedSet)
-                      ? "Restricted folder (non-root)"
-                      : sheetNode.is_dir
-                        ? "Folder"
-                        : "File"}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>Size</span>
-                  <span className="font-medium tabular-nums">
-                    {nodeIsRestricted(sheetNode, skippedSet)
-                      ? "—"
-                      : formatBytesDecimalOrIec(sheetNode.allocated_bytes)}
-                  </span>
-                </div>
-                {!nodeIsRestricted(sheetNode, skippedSet) && (
-                  <>
-                    <div className="flex justify-between gap-3">
-                      <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-                        Apparent Size
-                      </span>
-                      <span className="font-medium tabular-nums">
-                        {formatBytesDecimalOrIec(sheetNode.apparent_bytes)}
-                      </span>
-                    </div>
-                    {sheetNode.is_dir && (
-                      <div className="flex justify-between gap-3">
-                        <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-                          Contents
-                        </span>
-                        <span className="font-medium tabular-nums">
-                          {sheetNode.file_count.toLocaleString()} files,{" "}
-                          {sheetNode.dir_count.toLocaleString()} folders
-                        </span>
-                      </div>
-                    )}
-                    {sheetNode.mtime_epoch > 0 && (
-                      <div className="flex justify-between gap-3">
-                        <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
-                          Modified
-                        </span>
-                        <span className="font-medium">
-                          {new Date(sheetNode.mtime_epoch * 1000).toLocaleString()}
-                        </span>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-2">
-                {!sheetNode.is_dir && !nodeIsRestricted(sheetNode, skippedSet) && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenFile(sheetNode)}
-                      className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
-                    >
-                      <ExternalLink size={17} />
-                      <span>Open</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleShareFile(sheetNode)}
-                      className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
-                    >
-                      <Share2 size={17} />
-                      <span>Share</span>
-                    </button>
-                  </>
-                )}
                 <button
                   type="button"
-                  onClick={() => setShowDetails(true)}
-                  className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
+                  aria-label="Close actions"
+                  onClick={() => {
+                    setSheetNode(null);
+                    setShowDetails(false);
+                  }}
+                  className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center cursor-pointer"
+                  style={{ backgroundColor: "var(--md-sys-color-surface-container-high)" }}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {showDetails ? (
+                <div
+                  className="rounded-2xl p-4 space-y-2 text-xs"
                   style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
                 >
-                  <Info size={17} />
-                  <span>Details</span>
-                </button>
-                {!isProtectedAndroidPath(sheetNode.path) &&
-                  !nodeIsRestricted(sheetNode, skippedSet) && (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(sheetNode)}
-                      className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--md-sys-color-error-container)",
-                        color: "var(--md-sys-color-on-error-container)",
-                      }}
-                    >
-                      <Trash2 size={17} />
-                      <span>Delete</span>
-                    </button>
+                  <div className="flex justify-between gap-3">
+                    <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>Type</span>
+                    <span className="font-medium">
+                      {nodeIsRestricted(sheetNode, skippedSet)
+                        ? "Restricted folder (non-root)"
+                        : sheetNode.is_dir
+                          ? "Folder"
+                          : "File"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>Size</span>
+                    <span className="font-medium tabular-nums">
+                      {nodeIsRestricted(sheetNode, skippedSet)
+                        ? "—"
+                        : formatBytesDecimalOrIec(sheetNode.allocated_bytes)}
+                    </span>
+                  </div>
+                  {!nodeIsRestricted(sheetNode, skippedSet) && (
+                    <>
+                      <div className="flex justify-between gap-3">
+                        <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
+                          Apparent Size
+                        </span>
+                        <span className="font-medium tabular-nums">
+                          {formatBytesDecimalOrIec(sheetNode.apparent_bytes)}
+                        </span>
+                      </div>
+                      {sheetNode.is_dir && (
+                        <div className="flex justify-between gap-3">
+                          <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
+                            Contents
+                          </span>
+                          <span className="font-medium tabular-nums">
+                            {sheetNode.file_count.toLocaleString()} files,{" "}
+                            {sheetNode.dir_count.toLocaleString()} folders
+                          </span>
+                        </div>
+                      )}
+                      {sheetNode.mtime_epoch > 0 && (
+                        <div className="flex justify-between gap-3">
+                          <span style={{ color: "var(--md-sys-color-on-surface-variant)" }}>
+                            Modified
+                          </span>
+                          <span className="font-medium">
+                            {new Date(sheetNode.mtime_epoch * 1000).toLocaleString()}
+                          </span>
+                        </div>
+                      )}
+                    </>
                   )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2">
+                  {!sheetNode.is_dir && !nodeIsRestricted(sheetNode, skippedSet) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenFile(sheetNode)}
+                        className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
+                        style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
+                      >
+                        <ExternalLink size={17} />
+                        <span>Open</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleShareFile(sheetNode)}
+                        className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
+                        style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
+                      >
+                        <Share2 size={17} />
+                        <span>Share</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowDetails(true)}
+                    className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
+                    style={{ backgroundColor: "var(--md-sys-color-surface-container)" }}
+                  >
+                    <Info size={17} />
+                    <span>Details</span>
+                  </button>
+                  {!isProtectedAndroidPath(sheetNode.path) &&
+                    !nodeIsRestricted(sheetNode, skippedSet) && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(sheetNode)}
+                        className="h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-medium cursor-pointer"
+                        style={{
+                          backgroundColor: "var(--md-sys-color-error-container)",
+                          color: "var(--md-sys-color-on-error-container)",
+                        }}
+                      >
+                        <Trash2 size={17} />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
 
-      <ConfirmModal
-        open={confirmDelete !== null}
-        title="Delete Item?"
-        description={
-          confirmDelete
-            ? `Permanently delete "${confirmDelete.name}" from shared storage? This cannot be undone.`
-            : ""
-        }
-        paths={confirmDelete ? [confirmDelete.path] : []}
-        confirmLabel="Delete"
-        danger
-        busy={deleting}
-        onCancel={() => setConfirmDelete(null)}
-        onConfirm={() => void handleConfirmDelete()}
-      />
+      {typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-swipe-block={confirmDelete !== null ? "true" : undefined}
+            data-android-overlay={confirmDelete !== null ? "true" : undefined}
+            style={{ position: "relative", zIndex: 75 }}
+          >
+            <ConfirmModal
+              open={confirmDelete !== null}
+              title="Delete Item?"
+              description={
+                confirmDelete
+                  ? `Permanently delete "${confirmDelete.name}" from shared storage? This cannot be undone.`
+                  : ""
+              }
+              paths={confirmDelete ? [confirmDelete.path] : []}
+              confirmLabel="Delete"
+              danger
+              busy={deleting}
+              onCancel={() => setConfirmDelete(null)}
+              onConfirm={() => void handleConfirmDelete()}
+            />
+          </div>,
+          document.body,
+        )}
 
       {advancedMapOpen && report && currentNode && (
         <AndroidAdvancedTreemap

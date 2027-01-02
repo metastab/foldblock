@@ -1,5 +1,6 @@
 import { AppWindow, ChevronRight, ExternalLink, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api/tauri";
 import { SquircleButton } from "../components/m3/SquircleButton";
 import { AndroidAppIcon } from "./AndroidMediaIcon";
@@ -347,24 +348,44 @@ export function AndroidAppCachesCard({
         )}
       </section>
 
-      {sheetOpen && (
-        <div
-          data-swipe-block="true"
-          className="fixed inset-0 z-50 flex flex-col justify-end"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.45)" }}
-          onClick={() => setSheetOpen(false)}
-        >
+      {sheetOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="rounded-t-[28px] max-h-[82vh] flex flex-col overflow-hidden"
+            data-swipe-block="true"
+            data-android-overlay="true"
             style={{
-              backgroundColor: "var(--md-sys-color-surface-container-low)",
-              paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+              position: "fixed",
+              inset: 0,
+              width: "100vw",
+              height: "100dvh",
+              zIndex: 70,
+              backgroundColor: "rgba(0, 0, 0, 0.52)",
             }}
-            onClick={(e) => e.stopPropagation()}
+            onClick={() => setSheetOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="All Apps"
           >
-            <div className="shrink-0 px-4 pt-3 pb-2 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">All Apps ({filteredSheetApps.length})</h3>
+            <div
+              className="rounded-t-[28px] flex flex-col overflow-hidden shadow-2xl"
+              style={{
+                position: "fixed",
+                left: 0,
+                right: 0,
+                bottom: 0,
+                width: "100%",
+                maxWidth: "100vw",
+                boxSizing: "border-box",
+                maxHeight: "82dvh",
+                backgroundColor: "var(--md-sys-color-surface-container-low)",
+                paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="shrink-0 px-4 pt-3 pb-2 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">All Apps ({filteredSheetApps.length})</h3>
                 <button
                   type="button"
                   onClick={() => setSheetOpen(false)}
@@ -502,8 +523,9 @@ export function AndroidAppCachesCard({
               )}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </>
   );
 }

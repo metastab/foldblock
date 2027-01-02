@@ -1,5 +1,6 @@
 import { ChevronRight, Palette, X, ZoomIn, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { FsNode } from "../api/types";
 import {
   classifyFileClass,
@@ -223,12 +224,11 @@ export function AndroidAdvancedTreemap({
         setBox((prev) => (prev.width === nw && prev.height === nh ? prev : { width: nw, height: nh }));
       }
     };
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) sync(e.contentRect.width, e.contentRect.height);
+    const ro = new ResizeObserver(() => {
+      sync(el.clientWidth, el.clientHeight);
     });
     ro.observe(el);
-    const r = el.getBoundingClientRect();
-    sync(r.width, r.height);
+    sync(el.clientWidth, el.clientHeight);
     return () => ro.disconnect();
   }, []);
 
@@ -598,11 +598,19 @@ export function AndroidAdvancedTreemap({
       ? ((selected.info.bytes / totalViewBytes) * 100).toFixed(1)
       : "0.0";
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
       data-swipe-block="true"
-      className="fixed inset-0 z-40 flex flex-col overflow-hidden"
+      data-android-overlay="true"
+      className="flex flex-col overflow-hidden"
       style={{
+        position: "fixed",
+        inset: 0,
+        width: "100vw",
+        height: "100dvh",
+        zIndex: 60,
         backgroundColor: "#0C0E12",
         paddingTop: "max(0.5rem, env(safe-area-inset-top))",
         paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))",
@@ -752,6 +760,7 @@ export function AndroidAdvancedTreemap({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

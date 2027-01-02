@@ -1,5 +1,6 @@
 import { ExternalLink, FolderSearch, Share2, Trash2, X } from "lucide-react";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api/tauri";
 import { ConfirmModal } from "../components/common/UiPrimitives";
 import {
@@ -36,7 +37,7 @@ export function AndroidFileActionSheet({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  if (!file) return null;
+  if (!file || typeof document === "undefined") return null;
 
   const handleOpen = async () => {
     try {
@@ -76,26 +77,42 @@ export function AndroidFileActionSheet({
     }
   };
 
-  return (
+  return createPortal(
     <>
       <div
         data-swipe-block="true"
-        className="fixed inset-0 z-[70] flex items-end justify-center"
-        style={{ backgroundColor: "rgba(0,0,0,0.54)" }}
+        data-android-overlay="true"
+        style={{
+          position: "fixed",
+          inset: 0,
+          width: "100vw",
+          height: "100dvh",
+          zIndex: 70,
+          backgroundColor: "rgba(0,0,0,0.56)",
+        }}
         onClick={onClose}
         role="dialog"
         aria-modal="true"
         aria-label="File actions"
       >
         <div
-          className="w-full max-w-lg rounded-t-[28px] p-5 space-y-4 shadow-2xl"
+          className="rounded-t-[28px] p-5 space-y-4 shadow-2xl overflow-hidden"
           style={{
+            position: "fixed",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            width: "100%",
+            maxWidth: "100vw",
+            boxSizing: "border-box",
+            maxHeight: "85dvh",
+            overflowY: "auto",
             backgroundColor: "var(--md-sys-color-surface-container-low)",
             paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))",
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start justify-between gap-3 min-w-0">
             <div className="flex items-center gap-3 min-w-0">
               <AndroidFileThumb
                 path={file.path}
@@ -176,17 +193,24 @@ export function AndroidFileActionSheet({
         </div>
       </div>
 
-      <ConfirmModal
-        open={confirmDelete}
-        title="Delete File?"
-        description={`Permanently delete "${file.name}" from shared storage?`}
-        paths={[file.path]}
-        confirmLabel="Delete"
-        danger
-        busy={deleting}
-        onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => void handleConfirmDelete()}
-      />
-    </>
+      <div
+        data-swipe-block={confirmDelete ? "true" : undefined}
+        data-android-overlay={confirmDelete ? "true" : undefined}
+        style={{ position: "relative", zIndex: 75 }}
+      >
+        <ConfirmModal
+          open={confirmDelete}
+          title="Delete File?"
+          description={`Permanently delete "${file.name}" from shared storage?`}
+          paths={[file.path]}
+          confirmLabel="Delete"
+          danger
+          busy={deleting}
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => void handleConfirmDelete()}
+        />
+      </div>
+    </>,
+    document.body,
   );
 }

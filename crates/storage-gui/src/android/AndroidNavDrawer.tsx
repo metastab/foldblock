@@ -7,6 +7,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AppLogo } from "../components/common/AppLogo";
 import type { AndroidTabId } from "./androidHelpers";
 
@@ -62,6 +63,7 @@ export function AndroidNavDrawer({
   }, [open]);
 
   if (!rendered && !isEdgeDragging) return null;
+  if (typeof document === "undefined") return null;
 
   const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     const t = e.touches[0];
@@ -112,11 +114,17 @@ export function AndroidNavDrawer({
     backdropOpacity = 0;
   }
 
-  return (
+  return createPortal(
     <div
       data-swipe-block="true"
-      className="fixed inset-0 z-50 flex"
+      data-android-overlay={open ? "true" : undefined}
+      className="flex"
       style={{
+        position: "fixed",
+        inset: 0,
+        width: "100vw",
+        height: "100dvh",
+        zIndex: 65,
         backgroundColor: "rgba(0, 0, 0, 0.54)",
         opacity: backdropOpacity,
         transition: disableTransition ? "none" : "opacity 240ms cubic-bezier(0.2, 0.8, 0.2, 1)",
@@ -240,6 +248,7 @@ export function AndroidNavDrawer({
           </button>
         </div>
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }

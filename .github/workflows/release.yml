@@ -495,33 +495,26 @@ jobs:
             release-artifacts/*.apk
             release-artifacts/SHA256SUMS
           body: |
-            # Foldblock `${{ github.ref_name }}` — Sharper, Smoother, and Instant to Open
+            # Foldblock `${{ github.ref_name }}` — Sheet, Advanced Map & Category Tile Fixes
 
-            Hey everyone! This release gives **Foldblock Android** a crisp sharp-quad visual overhaul, smooth swipe navigation, and instant-launch live syncing—so your latest photos and folders show up right away with zero waiting.
+            Quick hotfix for **Foldblock Android** fixing the off-screen bottom sheets and stretched **Advanced Map** introduced in `v0.6.0`, plus a cleaner icon-only **Categories** treemap.
 
             ---
 
             ## What's New (The Quick Version)
 
-            ### Opens Instantly — No More Waiting to Scan
-            Open Foldblock and your latest camera shots, downloads, and categories appear right away. In the background, a subtle morphing sync icon quietly refreshes your deep folder map without getting in your way.
+            ### Fixed Pop-Up Sheets & Fullscreen Map
+            - **Centered Menus & Changelog:** Fixed **What's New** in Settings, the **Recent** / **Analyzer** file action menus, **All Apps** sheet, and delete dialogs so they open centered at full screen width.
+            - **Proper Fullscreen Advanced Map:** Fixed **Advanced Map** stretching across 4 screens—it now fills the viewport cleanly with visible breadcrumbs, legend, and **Exit** button.
+            - **Swiping Locks Properly:** Horizontal tab swiping now pauses whenever any menu, sheet, dialog, or **Advanced Map** is open.
 
-            ### Swipe Navigation & Edge-Swipe Menu
-            - **Swipe Between Screens:** Swipe left or right to glide smoothly between **Overview**, **Analyzer**, **Cleanup**, and **Settings** with real-time finger tracking.
-            - **Pull Open the Menu:** Swipe right from the left edge (or from **Overview**) to smoothly pull open the navigation drawer.
-            - **Smarter Touch Handling:** Scrolling sideways through your **Recent** cards never fights with switching tabs.
-
-            ### Sharper Visuals & Cleaner Readability
-            - **Sharp, Solid Icons & Storage Bar:** Non-media file icons, the **Internal Storage** progress bar, and legend swatches now use crisp square corners and solid dark-mode colors.
-            - **Clickable Storage Card:** Removed the extra disk icon—tap anywhere on the **Internal Storage** card to jump straight into **Analyzer**.
-            - **Full Category Labels:** Every tile in **Categories** now always shows its full name and full size without awkward truncation or clipping, in richer, easier-to-read dark colors.
-            - **Middle-Trimmed Filenames:** Long filenames trim in the middle (like `IMG2027...4528.jpg`) across **Recent**, **Analyzer**, **Search**, and **Cleanup** so file extensions always stay visible.
-            - **Hidden Scrollbars:** Clunky Android scrollbars are completely hidden for a cleaner look.
-            - **Simpler In-App Changelog:** **What's New** in Settings now uses larger, easier-to-read text showing just the simple highlights.
+            ### Cleaner Overview
+            - **Icon-Only Category Tiles:** All 6 **Categories** tiles now show just a centered icon (with an Android bot silhouette for **Apps**) and the formatted size below—zero clipped text or stray subtitles.
+            - **Better Top Clearance:** Added extra breathing room below the top search bar so the **Internal Storage** heading stays completely visible at the top of `Overview`.
 
             ### Desktop & Updates
             - **Desktop (Windows / Linux):** No desktop changes in this release.
-            > **Upgrade Note:** Signed with Foldblock's persistent Android release keystore. Updating from `v0.5.1` or `v0.5.3` installs seamlessly in place; if upgrading from `v0.4.7` or earlier, uninstall once to complete signing migration.
+            > **Upgrade Note:** Signed with Foldblock's persistent Android release keystore. Updating from `v0.5.1`, `v0.5.3`, or `v0.6.0` installs seamlessly in place; if upgrading from `v0.4.7` or earlier, uninstall once to complete signing migration.
 
             ---
 
@@ -529,19 +522,17 @@ jobs:
 
             For folks who want to know what actually changed under the hood:
 
-            ### 1. Hybrid Instant-Launch & Live Sync (Android)
-            - **Live `MediaStore` Hydration:** On launch and `MainActivity.onResume`, Kotlin queries `MediaStore.Files.getContentUri("external")` in a single background pass to populate **Recent** (top 20, noise-filtered) and **Categories** (`Downloads`, `Images`, `Videos`, `Audio`, `Documents`).
-            - **Persisted Rust Binary Snapshot:** Completed Android scan trees serialize to a compact, zero-dependency binary snapshot (`FBSN` v1, iterative codec, atomic `.tmp` rename) inside `app_data_dir` (`context.filesDir`) so **Analyzer** and **Search** hydrate immediately on cold start.
-            - **Silent Background Reconciliation:** After first paint, the Rust walker reconciles off the UI thread while morphing the Storage card's Refresh button in place into a Material 3 shape-morphing loader (`MorphingLoader`). Cancelled scans never overwrite hydrated reports.
+            ### 1. Global React Portals (Fixing CSS Containing Block Trap)
+            - The `400%`-wide horizontal swipe-pager track sets `transform: translate3d(...)` and `will-change: transform`, which traps `position: fixed` descendants inside the transformed track (shifting bottom sheets off-screen and stretching `Advanced Map` to `400vw`).
+            - Portaled every Android overlay, bottom sheet, modal, fullscreen view, and toast directly to `document.body` via `createPortal(..., document.body)` with explicit `100vw × 100dvh` backdrops and viewport-clamped sheets (`AndroidChangelogSheet`, `AndroidFileActionSheet`, `AndroidAnalyzerView`, `AndroidAdvancedTreemap`, `AndroidAppCachesCard`, `AndroidCleanupView`, `AndroidNavDrawer`, `AndroidSearchOverlay`, `AndroidCategoryFilesSheet`, and toast).
+            - Kept `ConfirmModal` exit animations intact by wrapping always-mounted portals with dynamic `data-android-overlay="true"` (only set while `open`) and checking `document.querySelector('[data-android-overlay="true"]')` in `AndroidAppShell.handleTouchStart`.
 
-            ### 2. Constrained Category Layout & Sharp-Quad Palette
-            - **Minimum-Dimension Partitioning:** Replaced unconstrained squarify in `AndroidCategoriesTreemap` with a recursive min-dimension-clamped layout enforcing `minWidth >= 100px` and `minHeight >= 48px`, flipping split axis when needed and switching inner layouts adaptively (`horizontal single-row`, `short-compact stack`, `narrow vertical stack`, or `spacious stacked` with count).
-            - **Harmonized Dark Palette:** Tuned the 6 category fills (`#C85A17`, `#0F8A64`, `#3B3E9E`, `#6D2FA3`, `#B57C14`, `#0E7B9F`) and non-media file icon colors to solid opaque fills with strong white-text contrast.
+            ### 2. Fullscreen Advanced Treemap & Icon-Only Categories
+            - Switched `AndroidAdvancedTreemap`'s `ResizeObserver` strictly to `el.clientWidth` / `el.clientHeight` on its portaled host container (`zIndex: 60`), keeping layout math and renderer completely isolated from `AndroidCategoriesTreemap`.
+            - Simplified `AndroidCategoriesTreemap` to uniform centered `18px` icons (even-odd SVG Android bot head silhouette for `Apps`) stacked over formatted byte sizes with full category labels preserved in `aria-label` / `title`.
 
-            ### 3. Gestures, Scrollbars & Isolation
-            - **Direct-Transform Swipe Pager:** Top-level views live in a `400%` horizontal flex track animated via `translate3d` (`will-change: transform`) with an `8px` axis lock, `[data-swipe-block="true"]` overlay guarding, and `Recent` carousel priority.
-            - **Dual Scrollbar Suppression:** Disabled native `WebView` scrollbars in `MainActivity.onWebViewCreate` and `FoldblockBridgePlugin.load`, and scoped CSS scrollbar hiding strictly to `html.foldblock-android`.
-            - **Zero Desktop Regressions:** All Rust changes remain behind `#[cfg(target_os = "android")]` / `#[cfg(any(target_os = "android", test))]` with zero new crates in `Cargo.toml` or `Cargo.lock`.
+            ### 3. Zero Desktop Regressions
+            - All edits are strictly confined to `crates/storage-gui/src/android/` (plus release version metadata). Zero edits to Rust backends, `UiPrimitives.tsx`, desktop views, `Cargo.toml`, or `Cargo.lock` dependencies.
 
             ---
 
@@ -567,4 +558,4 @@ jobs:
 
             ### Verification & Full Diff
             - Verify downloads with `sha256sum -c SHA256SUMS` (or `Get-FileHash -Algorithm SHA256` on Windows).
-            - **Full Changelog:** https://github.com/metastab/foldblock/compare/v0.5.3...${{ github.ref_name }}
+            - **Full Changelog:** https://github.com/metastab/foldblock/compare/v0.6.0...${{ github.ref_name }}

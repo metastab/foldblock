@@ -8,6 +8,17 @@ export interface AndroidChangelogEntry {
 /** Simple, plain-English offline changelog for Foldblock Android (newest first). */
 export const ANDROID_CHANGELOG: AndroidChangelogEntry[] = [
   {
+    version: "v0.6.1",
+    date: "Jan 2, 2027",
+    headline: "Fixed pop-up sheets, Advanced Map, and cleaner category tiles",
+    changes: [
+      "Fixed What's New and file action menus opening off-screen.",
+      "Fixed Advanced Map stretching across multiple screens—now fits fullscreen cleanly.",
+      "Simplified Category tiles to show just a crisp centered icon (with an Android bot for Apps) and size.",
+      "Added breathing room below the top search bar on Overview.",
+    ],
+  },
+  {
     version: "v0.6.0",
     date: "Jan 2, 2027",
     headline: "Sharper look, smooth swipes, and instant launch",
@@ -17,7 +28,6 @@ export const ANDROID_CHANGELOG: AndroidChangelogEntry[] = [
       "Swipe right from the left edge to pull open the menu smoothly.",
       "Sharp, solid-color file icons and storage bar with clean square swatches.",
       "Tap anywhere on the Internal Storage card to jump straight into Analyzer.",
-      "Every Category tile now always shows its full name and full size.",
       "Long filenames trim in the middle so file extensions always stay visible.",
       "Scrollbars are completely hidden for a cleaner look.",
     ],

@@ -7,6 +7,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api/tauri";
 import { ConfirmModal } from "../components/common/UiPrimitives";
 import { MorphingLoader } from "../components/m3/MorphingLoader";
@@ -681,17 +682,27 @@ export function AndroidCleanupView({
         </div>
       )}
 
-      <ConfirmModal
-        open={confirmOpen}
-        title="Delete Selected Items?"
-        description={`This will permanently remove ${selectedSummary.paths.length} selected item(s) (${formatBytesDecimalOrIec(selectedSummary.bytes)}) from public storage and refresh Gallery entries. Active WhatsApp databases, .nomedia, Android/data, and system files are never touched.`}
-        paths={selectedSummary.paths.slice(0, 50)}
-        confirmLabel="Clean Selected"
-        danger
-        busy={executing}
-        onCancel={() => setConfirmOpen(false)}
-        onConfirm={() => void handleExecuteDelete()}
-      />
+      {typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-swipe-block={confirmOpen ? "true" : undefined}
+            data-android-overlay={confirmOpen ? "true" : undefined}
+            style={{ position: "relative", zIndex: 75 }}
+          >
+            <ConfirmModal
+              open={confirmOpen}
+              title="Delete Selected Items?"
+              description={`This will permanently remove ${selectedSummary.paths.length} selected item(s) (${formatBytesDecimalOrIec(selectedSummary.bytes)}) from public storage and refresh Gallery entries. Active WhatsApp databases, .nomedia, Android/data, and system files are never touched.`}
+              paths={selectedSummary.paths.slice(0, 50)}
+              confirmLabel="Clean Selected"
+              danger
+              busy={executing}
+              onCancel={() => setConfirmOpen(false)}
+              onConfirm={() => void handleExecuteDelete()}
+            />
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

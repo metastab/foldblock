@@ -1,5 +1,4 @@
 import {
-  AppWindow,
   Download,
   FileText,
   Film,
@@ -20,6 +19,7 @@ interface LayoutRect {
 
 const MIN_TILE_WIDTH = 100;
 const MIN_TILE_HEIGHT = 48;
+const CATEGORY_ICON_SIZE = 18;
 
 function canFitCount(count: number, width: number, height: number): boolean {
   const cols = Math.floor(width / MIN_TILE_WIDTH);
@@ -73,7 +73,6 @@ function partitionConstrained(
       .reduce((s, e) => s + Math.max(0.01, e.weight), 0);
     const idealRatio = leftWeight / totalWeight;
 
-    // Option A: side-by-side (vertical cut)
     const minLeftW = minWidthForAxis(leftCount, h);
     const minRightW = minWidthForAxis(rightCount, h);
     if (minLeftW + minRightW <= w + 0.01) {
@@ -84,21 +83,14 @@ function partitionConstrained(
       ) {
         const leftRatio = clampedW / w;
         const distortion = Math.abs(leftRatio - idealRatio);
-        // Slightly prefer cutting the longer axis so tiles stay well-proportioned.
         const axisPenalty = w >= h ? 0 : 0.14;
-        const singlePenalty =
-          (leftCount === 1 && clampedW < 118 && h < 76) ||
-          (rightCount === 1 && w - clampedW < 118 && h < 76)
-            ? 0.25
-            : 0;
-        const score = distortion + axisPenalty + singlePenalty;
+        const score = distortion + axisPenalty;
         if (!best || score < best.score) {
           best = { splitIdx, verticalCut: true, firstSize: clampedW, score };
         }
       }
     }
 
-    // Option B: stacked (horizontal cut)
     const minTopH = minHeightForAxis(leftCount, w);
     const minBotH = minHeightForAxis(rightCount, w);
     if (minTopH + minBotH <= h + 0.01) {
@@ -110,11 +102,7 @@ function partitionConstrained(
         const topRatio = clampedH / h;
         const distortion = Math.abs(topRatio - idealRatio);
         const axisPenalty = h > w ? 0 : 0.14;
-        const singlePenalty =
-          (leftCount === 1 && clampedH < 52) || (rightCount === 1 && h - clampedH < 52)
-            ? 0.25
-            : 0;
-        const score = distortion + axisPenalty + singlePenalty;
+        const score = distortion + axisPenalty;
         if (!best || score < best.score) {
           best = { splitIdx, verticalCut: false, firstSize: clampedH, score };
         }
@@ -123,7 +111,6 @@ function partitionConstrained(
   }
 
   if (!best) {
-    // Graceful grid fallback when viewport cannot satisfy recursive split constraints.
     const cols = Math.max(1, Math.min(n, Math.floor(w / MIN_TILE_WIDTH) || 2));
     const rows = Math.ceil(n / cols);
     const cellW = w / cols;
@@ -175,20 +162,39 @@ export function layoutCategoriesConstrained(
   });
 }
 
+/** Clean Android robot head silhouette (transparent eye cutouts via even-odd fill). */
+function AndroidBotIcon({ size }: { size: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M17.523 15.3414C16.971 15.3414 16.523 14.8934 16.523 14.3414C16.523 13.7894 16.971 13.3414 17.523 13.3414C18.075 13.3414 18.523 13.7894 18.523 14.3414C18.523 14.8934 18.075 15.3414 17.523 15.3414ZM6.477 15.3414C5.925 15.3414 5.477 14.8934 5.477 14.3414C5.477 13.7894 5.925 13.3414 6.477 13.3414C7.029 13.3414 7.477 13.7894 7.477 14.3414C7.477 14.8934 7.029 15.3414 6.477 15.3414ZM17.882 9.2574L19.914 5.7364C20.068 5.4704 19.977 5.1304 19.711 4.9764C19.445 4.8224 19.105 4.9134 18.951 5.1794L16.893 8.7444C15.425 8.0744 13.764 7.6944 12 7.6944C10.236 7.6944 8.575 8.0744 7.107 8.7444L5.049 5.1794C4.895 4.9134 4.555 4.8224 4.289 4.9764C4.023 5.1304 3.932 5.4704 4.086 5.7364L6.118 9.2574C2.634 11.1504 0.25 14.6634 0 18.7864H24C23.75 14.6634 21.366 11.1504 17.882 9.2574Z"
+      />
+    </svg>
+  );
+}
+
 function CategoryGlyph({ id, size }: { id: AndroidCategoryId; size: number }) {
   switch (id) {
     case "downloads":
-      return <Download size={size} />;
+      return <Download size={size} strokeWidth={2.2} />;
     case "images":
-      return <ImageIcon size={size} />;
+      return <ImageIcon size={size} strokeWidth={2.1} />;
     case "videos":
-      return <Film size={size} />;
+      return <Film size={size} strokeWidth={2.1} />;
     case "audio":
-      return <Music size={size} />;
+      return <Music size={size} strokeWidth={2.2} />;
     case "documents":
-      return <FileText size={size} />;
+      return <FileText size={size} strokeWidth={2.1} />;
     case "apps":
-      return <AppWindow size={size} />;
+      return <AndroidBotIcon size={size} />;
   }
 }
 
@@ -240,130 +246,40 @@ export function AndroidCategoriesTreemap({
       {rects.map(({ entry, x, y, w, h }) => {
         const sizeLabel =
           entry.realBytes !== null ? formatBytesDecimalOrIec(entry.realBytes) : "—";
-        const isShortWideStrip = h < 76 && w >= 148;
-        const isShortCompact = h < 76 && w < 148;
-        const isNarrowBlock = !isShortWideStrip && !isShortCompact && w < 130;
+        const accessibleLabel = `${entry.label}: ${sizeLabel}`;
 
         return (
           <button
             key={entry.id}
             type="button"
             onClick={() => onSelectCategory(entry.id)}
-            className={`absolute text-left overflow-hidden cursor-pointer active:brightness-110 transition-all focus:outline-none ${
-              isShortWideStrip
-                ? "flex flex-row items-center justify-between gap-2"
-                : isShortCompact
-                  ? "flex flex-col justify-center gap-0.5"
-                  : "flex flex-col justify-between"
-            }`}
+            aria-label={accessibleLabel}
+            title={accessibleLabel}
+            className="absolute overflow-hidden cursor-pointer active:brightness-110 transition-all focus:outline-none"
             style={{
               boxSizing: "border-box",
               left: `${x}px`,
               top: `${y}px`,
               width: `${w}px`,
               height: `${h}px`,
-              padding: isShortWideStrip
-                ? "6px 9px"
-                : isShortCompact
-                  ? "5px 7px"
-                  : isNarrowBlock
-                    ? "8px 8px"
-                    : "10px 11px",
+              padding: "4px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "4px",
               borderRadius: "0px",
               backgroundColor: entry.color,
               border: "1.5px solid #0C0E12",
               color: "#FFFFFF",
             }}
           >
-            {isShortWideStrip ? (
-              <>
-                <div className="flex items-center gap-1.5 min-w-0 shrink">
-                  <span
-                    className="inline-flex items-center justify-center shrink-0"
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: "0px",
-                      backgroundColor: "rgba(0,0,0,0.24)",
-                    }}
-                  >
-                    <CategoryGlyph id={entry.id} size={13} />
-                  </span>
-                  <span className="text-[11px] font-semibold leading-none whitespace-nowrap">
-                    {entry.label}
-                  </span>
-                </div>
-                <span className="text-[11px] font-bold tabular-nums leading-none whitespace-nowrap shrink-0">
-                  {sizeLabel}
-                </span>
-              </>
-            ) : isShortCompact ? (
-              <>
-                <div className="flex items-center gap-1 min-w-0">
-                  <CategoryGlyph id={entry.id} size={11} />
-                  <span className="text-[10.5px] font-semibold leading-[1.15] whitespace-nowrap">
-                    {entry.label}
-                  </span>
-                </div>
-                <div className="text-[11px] font-bold tabular-nums leading-[1.15] whitespace-nowrap">
-                  {sizeLabel}
-                </div>
-              </>
-            ) : isNarrowBlock ? (
-              <>
-                <span
-                  className="inline-flex items-center justify-center shrink-0"
-                  style={{
-                    width: 24,
-                    height: 24,
-                    borderRadius: "0px",
-                    backgroundColor: "rgba(0,0,0,0.24)",
-                  }}
-                >
-                  <CategoryGlyph id={entry.id} size={14} />
-                </span>
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-[11px] font-semibold leading-[1.15] whitespace-nowrap">
-                    {entry.label}
-                  </div>
-                  <div className="text-[11.5px] font-bold tabular-nums leading-[1.15] whitespace-nowrap">
-                    {sizeLabel}
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="flex items-center justify-between gap-1 min-w-0">
-                  <span
-                    className="inline-flex items-center justify-center shrink-0"
-                    style={{
-                      width: 26,
-                      height: 26,
-                      borderRadius: "0px",
-                      backgroundColor: "rgba(0,0,0,0.24)",
-                    }}
-                  >
-                    <CategoryGlyph id={entry.id} size={15} />
-                  </span>
-                </div>
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-[12.5px] font-semibold leading-tight whitespace-nowrap">
-                    {entry.label}
-                  </div>
-                  <div className="text-[13px] font-bold tabular-nums leading-tight whitespace-nowrap">
-                    {sizeLabel}
-                  </div>
-                  {entry.subtitle && (
-                    <div
-                      className="text-[10px] leading-tight whitespace-nowrap"
-                      style={{ color: "rgba(255,255,255,0.84)" }}
-                    >
-                      {entry.subtitle}
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
+            <span className="inline-flex items-center justify-center shrink-0">
+              <CategoryGlyph id={entry.id} size={CATEGORY_ICON_SIZE} />
+            </span>
+            <span className="text-[11.5px] font-bold tabular-nums leading-none whitespace-nowrap">
+              {sizeLabel}
+            </span>
           </button>
         );
       })}
